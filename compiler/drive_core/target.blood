@@ -59,7 +59,7 @@ pub const Z80_UNKNOWN: Target = Target { parsed: compiler.ParsedTarget { target:
 /// Why `Target.parse` rejected its text: it names no target Blood builds for.
 @derive(std.Eq, std.Show)
 pub enum TargetInvalid {
-    /// `text` is neither one of the eighteen short names nor a triple of a supported target.
+    /// `text` is neither one of the nineteen short names nor a triple of a supported target.
     Unrecognized { text: str },
 }
 
@@ -165,7 +165,7 @@ pub fn Target.is_android(t: Target) -> bool {
     t.os() is compiler.TargetOsKind.Android
 }
 
-/// The target `text` names: one of the eighteen short names (`macos-arm64`, `wasm32-wasi`,
+/// The target `text` names: one of the nineteen short names (`macos-arm64`, `wasm32-wasi`,
 /// `ios-arm64`, `ios-sim-arm64`, `maccatalyst-arm64`, `tvos-sim-arm64`, `watchos-arm64`, ...),
 /// one of the three bare WebAssembly spellings (`wasm32`, `wasi`, `wasip1`), or an LLVM triple
 /// (`aarch64-apple-darwin`, `arm64-apple-tvos17.4`, `arm64-apple-ios17.4-macabi`,

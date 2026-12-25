@@ -716,15 +716,16 @@ test "cc_identity_flags pins Darwin and passes --target= for ELF cross-targets a
     assert cc_target_normalized(" x86_64-pc-linux-gnu ") == "x86_64-pc-linux-gnu"
 }
 
-/// The dynamic UCRT is Windows' own; the reproducible-build flags follow COFF.
-test "cc_identity_flags gives the UCRT flag to Windows, reproducible-build flags to COFF and -fPIC to ELF" {
+/// The dynamic UCRT is Windows' own; the reproducible-build flags follow COFF. A Z80 ROM is linked
+/// at a fixed address, so it is the one ELF target without -fPIC.
+test "cc_identity_flags gives the UCRT flag to Windows, reproducible-build flags to COFF and -fPIC to ELF except on the Z80" {
     for p in compiler.TARGET_PROFILES {
         let purposes: [blood.drive_core.EmitPurpose; 3] = [.Dev, .Test, .Release]
         for purpose in purposes {
             let flags = cc_identity_flags(purpose, p.triple(), "", .Off)
             assert flags.contains(WINDOWS_UCRT_FLAG) == p.is_windows()
             for rf in COFF_REPRO_FLAGS { assert flags.contains(rf) == p.is_coff() }
-            assert flags.contains("-fPIC") == (p.obj_format is .Elf)
+            assert flags.contains("-fPIC") == (p.obj_format is .Elf && !p.is_z80())
             if p.is_windows() {
                 let k = COFF_NATIVE_FORWARD_FLAGS.len()
                 let n = flags.len()

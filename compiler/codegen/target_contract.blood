@@ -1,13 +1,13 @@
 /// Closed target identity and declarative runtime contract over `TARGET_PROFILES`.
 ///
-/// While `LlvmTarget` indexes the 18 machine-layout rows of `TARGET_PROFILES` and `ParsedTarget`
-/// pairs one with a `ParsedEnv`, `TargetId` enumerates the 20 supported `(LlvmTarget, ParsedEnv)`
+/// While `LlvmTarget` indexes the 19 machine-layout rows of `TARGET_PROFILES` and `ParsedTarget`
+/// pairs one with a `ParsedEnv`, `TargetId` enumerates the 21 supported `(LlvmTarget, ParsedEnv)`
 /// pairs directly (separating Linux GNU from Linux musl while leaving unsupported combinations
 /// unrepresentable). Every `TargetSpec` couples its `TargetProfile` with a closed `TargetRuntime`
 /// sum type and `Fp16Mode`, using pure `Copy` values and zero-allocation lookups.
 namespace compiler;
 
-/// Closed identifier for each of Blood's 20 supported `(LlvmTarget, ParsedEnv)` targets.
+/// Closed identifier for each of Blood's 21 supported `(LlvmTarget, ParsedEnv)` targets.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
 pub enum TargetId {
     Aarch64MacOs,
@@ -151,7 +151,7 @@ priv fn windows_spec(id: TargetId, target: LlvmTarget) -> TargetSpec {
     }
 }
 
-/// Declarative table of all 20 supported target specifications, projected from `TARGET_PROFILES`.
+/// Declarative table of all 21 supported target specifications, projected from `TARGET_PROFILES`.
 pub const TARGET_SPECS: [TargetSpec; 21] = [
     posix_spec(TargetId.Aarch64MacOs, LlvmTarget.Aarch64MacOs, PosixLibc.Darwin, TlsDialect.Default),
     posix_spec(TargetId.X86_64MacOs, LlvmTarget.X86_64MacOs, PosixLibc.Darwin, TlsDialect.Default),

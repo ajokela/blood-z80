@@ -723,6 +723,8 @@ test "all 10 TARGET_PROFILES match clang C ABI narrow integer, enum tag, and boo
         shard_test_write("$dir/probe.c", c_probe)?
 
         for p in TARGET_PROFILES {
+            // Stock clang has no Z80 backend to compare with.
+            if p.is_z80() { continue }
             dt_verify_c_abi_ext_target(cc, dir, m, f_exp, f_exp_i8, ext_sig, cb_spec, blk_spec, p)?
         }
     }
