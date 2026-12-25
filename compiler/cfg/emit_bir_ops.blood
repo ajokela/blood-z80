@@ -385,10 +385,12 @@ priv fn intrinsic_arity_ok(row: blood.intrinsics.IntrinsicId, args: Vec<Arg>) ->
 }
 
 /// Shared for one function. Calls can use the 64-bit memo before any layout query;
-/// only size_of, align_of, and 0-type-arg rt_tls_addr need a second layout at 32 bits.
+/// only size_of, align_of, and 0-type-arg rt_tls_addr need a second layout at 32 bits,
+/// and only size_of and align_of need a third one at 16 bits.
 pub struct LayoutMemos {
     m64: Option<compiler.AbiMemo> = .None
     m32: Option<compiler.AbiMemo> = .None
+    m16: Option<compiler.AbiMemo> = .None
 }
 
 priv fn write_layout(m: compiler.BirModule, mut slot: Option<compiler.AbiMemo>, ptr: compiler.PtrWidth, ty: u32) -> compiler.TypeLayout fails { WriteGap } {

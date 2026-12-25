@@ -770,9 +770,9 @@ test "typed writer: size_of and align_of fold target-invariant types and defer p
 
     let ops: Vec<OpId> = []
     let changes: Vec<Vec<compiler.SlotChange>> = []
-    // Invariant queries (0..5): str size/align, buf size, slice size, view str size
-    let inv_tys: Vec<u64> = [1, 1, 5, 4, 6]
-    let inv_is_sz: Vec<bool> = [true, false, true, true, true]
+    // Invariant queries (0..5): str size, u64 size, u32 size, bool size/align
+    let inv_tys: Vec<u64> = [1, 0, 10, 2, 2]
+    let inv_is_sz: Vec<bool> = [true, true, true, true, false]
     let inv_regs: Vec<TempId> = []
     for k in 0..inv_tys.len() {
         let r = writer_temp(mut t, 0, TempOwn.Plain)
@@ -828,12 +828,12 @@ test "typed writer: size_of and align_of fold target-invariant types and defer p
     writer_rows(mut t, changes, [])
     let f = writer_prepared(t)?
     let insts = f.blocks[0].insts
-    // First 5 ops MUST fold to BirOp.Const (24, 8, 24, 16, 16 -> sum = 88)
+    // First 5 ops MUST fold to BirOp.Const (24, 8, 4, 1, 1 -> sum = 38)
     assert insts[0].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 24, .. }, .. }
     assert insts[1].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 8, .. }, .. }
-    assert insts[2].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 24, .. }, .. }
-    assert insts[3].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 16, .. }, .. }
-    assert insts[4].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 16, .. }, .. }
+    assert insts[2].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 4, .. }, .. }
+    assert insts[3].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 1, .. }, .. }
+    assert insts[4].op is compiler.BirOp.Const { value: compiler.BirLiteral.Scalar { bits: 1, .. }, .. }
     // Next 7 ops MUST defer to BirOp.TypeSize
     assert insts[5].op is compiler.BirOp.TypeSize { ty: 7, query: compiler.LayoutQuery.Size, .. }
     assert insts[6].op is compiler.BirOp.TypeSize { ty: 7, query: compiler.LayoutQuery.Align, .. }
@@ -849,10 +849,89 @@ test "typed writer: size_of and align_of fold target-invariant types and defer p
     let ans64 = blood.eval.eval_run(m, 0, [], mut h64, blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: 10000 }, ptr_width: compiler.PtrWidth.B64 })?.value
     let h32 = blood.eval.heap_new()
     let ans32 = blood.eval.eval_run(m, 0, [], mut h32, blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: 10000 }, ptr_width: compiler.PtrWidth.B32 })?.value
-    let want64: u64 = 8 | (8 << 8) | (16 << 16) | (8 << 24) | (16 << 32) | (8 << 40) | (8 << 48) | (88 << 56)
-    let want32: u64 = 4 | (4 << 8) | (8 << 16) | (4 << 24) | (8 << 32) | (4 << 40) | (4 << 48) | (88 << 56)
+    let want64: u64 = 8 | (8 << 8) | (16 << 16) | (8 << 24) | (16 << 32) | (8 << 40) | (8 << 48) | (38 << 56)
+    let want32: u64 = 4 | (4 << 8) | (8 << 16) | (4 << 24) | (8 << 32) | (4 << 40) | (4 << 48) | (38 << 56)
     assert ans64 is blood.eval.Val.Bits { bits: b64 } && b64 == want64
     assert ans32 is blood.eval.Val.Bits { bits: b32 } && b32 == want32
+}
+
+test "typed writer: size_of and align_of defer types that only a 16-bit target lays out differently" {
+    let t = writer_fixture()
+    // 0: u64, 1: str, 2: bool, 3: (str, str), 4: [u64]
+    // 5: buf<u64>, 6: u8, 7: u16, 8: struct { a: u8, b: u16 }, 9: [u64; 5000]
+    t.env.module.types.push(compiler.BirTypeNode.Buf { elem: 0 })
+    t.env.module.types.push(compiler.BirTypeNode.Scalar { scalar: compiler.BirScalar.U8 })
+    t.env.module.types.push(compiler.BirTypeNode.Scalar { scalar: compiler.BirScalar.U16 })
+    t.env.module.refs.push(compiler.BirRef.Layout { id: compiler.LayoutHash { a: 0x3b16, b: 1, c: 2, d: 3 } })
+    t.env.module.types.push(compiler.BirTypeNode.Struct { def: 0 })
+    t.env.module.types.push(compiler.BirTypeNode.Array { elem: 0, len: 5000 })
+    t.env.module.structs.push(compiler.BirStructDef {
+        def: 0,
+        fields: [
+            compiler.BirField { name: "a", ty: 6, align: 0 },
+            compiler.BirField { name: "b", ty: 7, align: 0 },
+        ],
+        field_ranges: [Option.None, Option.None],
+        repr: compiler.BirRepr.Default,
+        align: 0,
+    })
+    t.env.module.struct_order.push(0)
+    t.env.types = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32]
+
+    let ops: Vec<OpId> = []
+    let changes: Vec<Vec<compiler.SlotChange>> = []
+    // u64 align, str align, slice size, buf size, struct size/align
+    let tys: Vec<u64> = [0, 1, 4, 5, 8, 8]
+    let is_sz: Vec<bool> = [false, false, true, true, true, false]
+    let regs: Vec<TempId> = []
+    for k in 0..tys.len() {
+        let r = writer_temp(mut t, 0, TempOwn.Plain)
+        regs.push(r)
+        let row = if is_sz[k] { blood.intrinsics.IntrinsicId.SizeOf } else { blood.intrinsics.IntrinsicId.AlignOf }
+        ops.push(writer_op(mut t, Op.Intrinsic { dst: r, row, args: [], type_args: [blood.Ordinal.of(tys[k])] }))
+        changes.push([])
+    }
+    // 40,000 bytes is past the 16-bit limit, so the type has no layout there and must not fold.
+    let big = writer_temp(mut t, 0, TempOwn.Plain)
+    ops.push(writer_op(mut t, Op.Intrinsic { dst: big, row: blood.intrinsics.IntrinsicId.SizeOf, args: [], type_args: [blood.Ordinal.of(9)] }))
+    changes.push([])
+    // Pack the six answers into six bytes of one u64: b0 | (b1 << 8) | ... | (b5 << 40)
+    let acc = regs[0]
+    for k in 1..regs.len() {
+        let sh_lit = writer_temp(mut t, 0, TempOwn.Plain)
+        ops.push(writer_op(mut t, Op.Pure { dst: sh_lit, scalar: Scalar.Lit { bits: k * 8 }, args: [], traps: false }))
+        changes.push([])
+        let sh = writer_temp(mut t, 0, TempOwn.Plain)
+        ops.push(writer_op(mut t, Op.Pure { dst: sh, scalar: Scalar.Binary { op: std.meta.BinOp.Shl }, args: [Arg.Temp { temp: regs[k] }, Arg.Temp { temp: sh_lit }], traps: false }))
+        changes.push([])
+        let nxt = writer_temp(mut t, 0, TempOwn.Plain)
+        ops.push(writer_op(mut t, Op.Pure { dst: nxt, scalar: Scalar.Binary { op: std.meta.BinOp.BitOr }, args: [Arg.Temp { temp: acc }, Arg.Temp { temp: sh }], traps: false }))
+        changes.push([])
+        acc = nxt
+    }
+
+    writer_block(mut t, ops, Term.Return { value: acc }, [])
+    writer_rows(mut t, changes, [])
+    let f = writer_prepared(t)?
+    for k in 0..7 { assert f.blocks[0].insts[k].op is compiler.BirOp.TypeSize }
+
+    let m = t.env.module.clone()
+    m.functions = [compiler.BirFunctionEntry { def: 0, function: f }]
+    let h64 = blood.eval.heap_new()
+    let ans64 = blood.eval.eval_run(m, 0, [], mut h64, blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: 10000 }, ptr_width: compiler.PtrWidth.B64 })?.value
+    let h32 = blood.eval.heap_new()
+    let ans32 = blood.eval.eval_run(m, 0, [], mut h32, blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: 10000 }, ptr_width: compiler.PtrWidth.B32 })?.value
+    // 8, 8, 16, 24, 4, 2 on the wide targets; 1, 1, 10, 18, 3, 1 on a 16-bit one
+    let wide: u64 = 8 | (8 << 8) | (16 << 16) | (24 << 24) | (4 << 32) | (2 << 40)
+    assert ans64 is blood.eval.Val.Bits { bits: b64 } && b64 == wide
+    assert ans32 is blood.eval.Val.Bits { bits: b32 } && b32 == wide
+    let memo = compiler.abi_memo_at(m, compiler.PtrWidth.B16)
+    let want16: Vec<u64> = [1, 1, 10, 18, 3, 1]
+    for k in 0..tys.len() {
+        let l = compiler.type_layout(m, mut memo, tys[k].to_u32()) ?? fail WriteGap.Shape
+        assert (if is_sz[k] { l.size } else { l.align }) == want16[k]
+    }
+    assert compiler.type_layout(m, mut memo, 9) is Option.None
 }
 
 test "typed writer: size_of and align_of defer padded @repr(C, nopad) structs while folding tight ones" {
@@ -920,7 +999,8 @@ test "typed writer: size_of and align_of defer padded @repr(C, nopad) structs wh
     let f = writer_prepared(t)?
     let insts = f.blocks[0].insts
     assert insts[0].op is .Const { value: .Scalar { bits: 16, .. }, .. }
-    assert insts[1].op is .Const { value: .Scalar { bits: 8, .. }, .. }
+    // Align 8 on 64-bit and 32-bit, but 1 on 16-bit.
+    assert insts[1].op is .TypeSize { ty: 7, query: .Align, .. }
     assert insts[3].op is .TypeSize { ty: 8, query: .Size, .. }
     assert insts[5].op is .TypeSize { ty: 8, query: .Align, .. }
     assert insts[7].op is .TypeSize { ty: 9, query: .Size, .. }
