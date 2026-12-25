@@ -27,6 +27,7 @@ priv fn sha256_k_global() -> str {
 /// `sha256_avx2.blood` for BMI1 `andn` / BMI2 `rorx`).
 priv fn sha256_scalar_ir(ptr: PtrWidth) -> str {
     let bp_gep: str = match ptr {
+        .B16 => "  %boff16 = trunc i64 %boff to i16\n  %bp = getelementptr i8, ptr %blocks, i16 %boff16\n"
         .B32 => "  %boff32 = trunc i64 %boff to i32\n  %bp = getelementptr i8, ptr %blocks, i32 %boff32\n"
         .B64 => "  %bp = getelementptr inbounds i8, ptr %blocks, i64 %boff\n"
     }
@@ -170,6 +171,7 @@ priv fn sha256_plan(target: LlvmTarget, isa: SimdIsa, attrs: TargetCpuAttrs) -> 
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => {
             if isa is .WasmSimd128 && crypto.wasm_simd128 { ("@__blood_sha256_wasm_v128", .WasmV128) } else { ("@__blood_sha256_scalar", .Scalar) }
         }
+        LlvmTarget.Z80Unknown => ("@__blood_sha256_scalar", .Scalar)
     }
 }
 

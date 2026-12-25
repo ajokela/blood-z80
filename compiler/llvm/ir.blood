@@ -909,6 +909,7 @@ pub fn shard_layout(target: LlvmTarget) -> str {
         LlvmTarget.X86_64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
         LlvmTarget.Aarch64Windows => "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128-Fn32",
         LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20",
+        LlvmTarget.Z80Unknown => "e-m:o-p:16:8-i16:8-i32:8-i64:8-i128:8-f16:8-f32:8-f64:8-f128:8-ve-a:8-n8:16",
     }
 }
 
@@ -1061,6 +1062,7 @@ priv fn push_ir_cond_br(mut out: str, fe: FnEmitter, cond: str, then_lbl: str, e
 /// A typed load from `ptr` at `align`.
 @inline
 priv fn push_ir_load(mut out: str, fe: FnEmitter, dst: str, ty: str, ptr: str, align: u64) {
+    let eff_align = if fe.ptr_width is PtrWidth.B16 { 1u64 } else { align }
     out.push("  ")
     out.push(dst)
     out.push(" = load ")
@@ -1068,13 +1070,14 @@ priv fn push_ir_load(mut out: str, fe: FnEmitter, dst: str, ty: str, ptr: str, a
     out.push(", ptr ")
     out.push(ptr)
     out.push(", align ")
-    out.push_u64(align)
+    out.push_u64(eff_align)
     push_inst_end(mut out, fe)
 }
 
 /// A typed store of `val` to `ptr` at `align`.
 @inline
 priv fn push_ir_store(mut out: str, fe: FnEmitter, ty: str, val: str, ptr: str, align: u64) {
+    let eff_align = if fe.ptr_width is PtrWidth.B16 { 1u64 } else { align }
     out.push("  store ")
     out.push(ty)
     out.push(" ")
@@ -1082,7 +1085,7 @@ priv fn push_ir_store(mut out: str, fe: FnEmitter, ty: str, val: str, ptr: str, 
     out.push(", ptr ")
     out.push(ptr)
     out.push(", align ")
-    out.push_u64(align)
+    out.push_u64(eff_align)
     push_inst_end(mut out, fe)
 }
 
@@ -1116,25 +1119,29 @@ priv enum GepIndex {
 /// on `PtrWidth.B64`.
 @inline
 priv fn unsigned_gep_op(pw: PtrWidth) -> str {
-    if pw is .B32 { "getelementptr " } else { "getelementptr inbounds " }
+    if pw is .B64 { "getelementptr inbounds " } else { "getelementptr " }
 }
 
 /// Advance within an allocation by a non-wrapping unsigned element offset. Check
-/// bounds in i64 before calling: narrowing first would let an index of 2^32 pass
-/// as zero. On `PtrWidth.B32`, emit plain `getelementptr` because `inbounds` reads
-/// `i32` offsets >= 2 GiB as negative (poison) and `nuw` requires LLVM 19+ (rejected
-/// by Clang 16–18). `PtrWidth.B64` keeps the i64 `inbounds` GEP.
+/// bounds in i64 before calling: narrowing first would let an index of 2^16 or 2^32 pass
+/// as zero. On `PtrWidth.B32` / `PtrWidth.B16`, emit plain `getelementptr` because `inbounds`
+/// reads offsets past signed half-space as negative (poison). `PtrWidth.B64` keeps `inbounds`.
 @inline
 priv fn push_ir_unsigned_gep(mut out: str, fe: FnEmitter, dst: str, ty: str, base: str, index: GepIndex) {
-    let is_b32 = fe.ptr_width is .B32
+    let narrow_ty: str = match fe.ptr_width {
+        .B64 => ""
+        .B32 => "i32"
+        .B16 => "i16"
+    }
     let idx: view str = match index {
         .PointerWidth(value) => value
-        .Wide { value, tmp } => if is_b32 {
+        .Wide { value, tmp } => if narrow_ty.len() > 0 {
             out.push("  ")
             out.push(tmp)
             out.push(" = trunc i64 ")
             out.push(value)
-            out.push(" to i32")
+            out.push(" to ")
+            out.push(narrow_ty)
             push_inst_end(mut out, fe)
             tmp
         } else { value }
@@ -1146,7 +1153,7 @@ priv fn push_ir_unsigned_gep(mut out: str, fe: FnEmitter, dst: str, ty: str, bas
     out.push(ty)
     out.push(", ptr ")
     out.push(base)
-    out.push(if is_b32 { ", i32 " } else { ", i64 " })
+    out.push(if narrow_ty.len() > 0 { ", $narrow_ty " } else { ", i64 " })
     out.push(idx)
     push_inst_end(mut out, fe)
 }

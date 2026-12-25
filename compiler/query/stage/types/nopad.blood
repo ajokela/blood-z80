@@ -64,6 +64,10 @@ priv fn nopad_pick_hole<R: blood_core.Reads>(
     let hole_narrow = compiler.nopad_hole(module, mut memo_narrow, def, scope)
     if hole_wide == hole_narrow { return hole_wide }
     match pinned_target_ptr_width(mut ctx)? {
+        .Some(.B16) => {
+            let memo_16 = compiler.abi_memo_at(module, .B16)
+            compiler.nopad_hole(module, mut memo_16, def, scope)
+        }
         .Some(.B32) => hole_narrow
         .Some(.B64) => hole_wide
         .None => .None

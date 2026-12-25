@@ -16,10 +16,15 @@ pub struct TypeLayout {
 /// A target's pointer width in bytes. Every layout row that holds a pointer follows it: a slice,
 /// `str`, `buf`, a function pointer, a `view`/`mut` scalar and a recursive cell.
 @derive(std.Eq, std.Ord, std.Hash, std.Show, bind.Pack, Copy)
-pub enum PtrWidth { B64, B32 }
+pub enum PtrWidth { B64, B32, B16 }
 
 pub fn ptr_bytes(w: PtrWidth) -> u64 {
-    match w { PtrWidth.B64 => 8, PtrWidth.B32 => 4 }
+    match w { PtrWidth.B64 => 8, PtrWidth.B32 => 4, PtrWidth.B16 => 2 }
+}
+
+/// A target's pointer ABI alignment in bytes (1 on byte-aligned 16-bit Z80).
+pub fn ptr_align(w: PtrWidth) -> u64 {
+    match w { PtrWidth.B64 => 8, PtrWidth.B32 => 4, PtrWidth.B16 => 1 }
 }
 
 @derive(std.Eq, Copy)
@@ -239,9 +244,10 @@ pub fn abi_memo_at(module: BirModule, ptr: PtrWidth) -> AbiMemo {
 /// emitter and the native x64/arm64 frame planner.
 pub const MAX_STACK_FRAME_BYTES: u64 = 16u64 * 1024u64 * 1024u64
 
-/// Maximum addressable object byte size for `ptr` (`i32::MAX` on 32-bit, `i64::MAX` on 64-bit).
+/// Maximum addressable object byte size for `ptr` (`i16::MAX` on 16-bit, `i32::MAX` on 32-bit, `i64::MAX` on 64-bit).
 pub fn max_type_bytes(ptr: PtrWidth) -> u64 {
     match ptr {
+        PtrWidth.B16 => 0x7FFFu64
         PtrWidth.B32 => 0x7FFF_FFFFu64
         PtrWidth.B64 => 0x7FFF_FFFF_FFFF_FFFFu64
     }
@@ -278,6 +284,12 @@ pub fn unit_layout() -> Option<TypeLayout> {
 pub fn scalar_layout(s: BirScalar) -> TypeLayout {
     let bytes: u64 = bit_width(s) / 8
     TypeLayout { size: bytes, align: bytes }
+}
+
+/// A scalar's byte size and target ABI alignment (1 on byte-aligned `PtrWidth.B16`).
+pub fn scalar_layout_for(s: BirScalar, ptr: PtrWidth) -> TypeLayout {
+    let bytes: u64 = bit_width(s) / 8
+    if ptr is PtrWidth.B16 { TypeLayout { size: bytes, align: 1 } } else { TypeLayout { size: bytes, align: bytes } }
 }
 
 pub fn mask_scalar(raw: u64, s: BirScalar) -> u64 {
@@ -548,16 +560,17 @@ pub fn type_layout(m: BirModule, mut memo: AbiMemo, id: u32) -> Option<TypeLayou
 
 pub fn type_layout_now(m: BirModule, mut memo: AbiMemo, id: u32) -> Option<TypeLayout> {
     let p: u64 = ptr_bytes(memo.ptr)
+    let pa: u64 = ptr_align(memo.ptr)
     match m.types[id.to_u64()] {
         BirTypeNode.Unit => unit_layout()
         BirTypeNode.Bool => layout(1, 1)
-        BirTypeNode.Scalar { scalar } => Option<TypeLayout>.Some(scalar_layout(scalar))
-        BirTypeNode.Slice { elem: _ } => layout(16, 8)
-        BirTypeNode.Str => layout(24, 8)
-        BirTypeNode.Buf { elem: _ } => layout(24, 8)
-        BirTypeNode.Fn { params: _, ret: _ } | BirTypeNode.Closure { params: _, ret: _ } => layout(2 * p, p)
-        BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => if view_is_pair(m, elem) { layout(16, 8) } else { layout(p, p) }
-        BirTypeNode.RuntimeCell { .. } => layout(p, p)
+        BirTypeNode.Scalar { scalar } => Option<TypeLayout>.Some(scalar_layout_for(scalar, memo.ptr))
+        BirTypeNode.Slice { elem: _ } => if memo.ptr is PtrWidth.B16 { layout(10, 1) } else { layout(16, 8) }
+        BirTypeNode.Str => if memo.ptr is PtrWidth.B16 { layout(24, 1) } else { layout(24, 8) }
+        BirTypeNode.Buf { elem: _ } => if memo.ptr is PtrWidth.B16 { layout(18, 1) } else { layout(24, 8) }
+        BirTypeNode.Fn { params: _, ret: _ } | BirTypeNode.Closure { params: _, ret: _ } => layout(2 * p, pa)
+        BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => if view_is_pair(m, elem) { if memo.ptr is PtrWidth.B16 { layout(10, 1) } else { layout(16, 8) } } else { layout(p, pa) }
+        BirTypeNode.RuntimeCell { .. } => layout(p, pa)
         BirTypeNode.Array { elem, len } => match type_layout(m, mut memo, elem) {
             .None => Option<TypeLayout>.None
             .Some(value) => match checked_mul(value.size, len.to_u64()) {
@@ -825,7 +838,9 @@ pub fn compact_c_words(m: BirModule, memo: AbiMemo, repr: BirRepr, ty: u32) -> O
 priv fn member_layout(m: BirModule, mut memo: AbiMemo, repr: BirRepr, ty: u32) -> Option<(TypeLayout, u64)> {
     let native = type_layout(m, mut memo, ty) ?? return .None
     if compact_c_words(m, memo, repr, ty) is .Some(count) {
-        return .Some((TypeLayout { size: count * 4, align: 4 }, 4u64))
+        let p = ptr_bytes(memo.ptr)
+        let pa = ptr_align(memo.ptr)
+        return .Some((TypeLayout { size: count * p, align: pa }, pa))
     }
     .Some((native, llvm_carrier_align(m, mut memo, ty, native.align, 0)))
 }
@@ -1718,8 +1733,8 @@ pub fn niche_layout(m: BirModule, mut memo: AbiMemo, def: u32) -> Option<EnumLay
                 let dataful = dataful_variant_in(m, mut memo, e) ?? return Option<EnumLayout>.None
                 let other: u64 = if dataful == 0 { 1 } else { 0 }
                 if !is_cell(e, m, dataful) || e.variants[other].fields.len() != 0 { return Option<EnumLayout>.None }
-                let ptr_s: BirScalar = match memo.ptr { PtrWidth.B64 => BirScalar.U64, PtrWidth.B32 => BirScalar.U32 }
-                let whole: TypeLayout = scalar_layout(ptr_s)
+                let ptr_s: BirScalar = match memo.ptr { PtrWidth.B64 => BirScalar.U64, PtrWidth.B32 => BirScalar.U32, PtrWidth.B16 => BirScalar.U16 }
+                let whole: TypeLayout = scalar_layout_for(ptr_s, memo.ptr)
                 Option<EnumLayout>.Some(EnumLayout {
                     tag: ptr_s, tag_size: whole.size, payload_offset: 0, payload_size: whole.size, payload_align: whole.align,
                     total: whole,
@@ -1816,7 +1831,7 @@ pub fn niche_enum(m: BirModule, mut memo: AbiMemo, e: BirEnumDef, def: u32, data
     let refined: Option<WrappingRange> = range_at(v.field_ranges, 0)
     let niche = type_niche(m, mut memo, field.ty, refined) ?? return Option<EnumLayout>.None
     let payload = aggregate_fields(m, mut memo, [field.clone()]) ?? return Option<EnumLayout>.None
-    let whole: TypeLayout = scalar_layout(niche.scalar)
+    let whole: TypeLayout = scalar_layout_for(niche.scalar, memo.ptr)
     let unit_count: u64 = e.variants.len() - 1
     if niche.count < unit_count { return Option<EnumLayout>.None }
     let encoding = EnumEncoding.Niche { niche: NicheEncoding { dataful_variant: dataful, scalar: niche.scalar, first: niche.first, unit_count: unit_count.to_u32(), offset: niche.offset } }
@@ -1894,7 +1909,7 @@ pub fn enum_variant_payload_offset(m: BirModule, mut memo: AbiMemo, def: u32, vi
     let at = memo_enum_row(memo, def) ?? return .None
     let e = m.enums[at.to_u64()]
     if vi.to_u64() >= e.variants.len() { return .None }
-    let v_align: u64 = if is_cell(e, m, vi) { ptr_bytes(memo.ptr) }
+    let v_align: u64 = if is_cell(e, m, vi) { ptr_align(memo.ptr) }
         else if e.variants[vi.to_u64()].fields.len() == 0 { 1 }
         else {
             let idx = ensure_variant_plan(m, mut memo, def, vi) ?? return .None
@@ -1914,7 +1929,7 @@ pub fn tagged_layout(m: BirModule, mut memo: AbiMemo, def: u32) -> Option<EnumLa
                 Option<EnumLayout>.None
             } else {
                 let tag: BirScalar = enum_tag_scalar(e)
-                let tag_layout: TypeLayout = scalar_layout(tag)
+                let tag_layout: TypeLayout = scalar_layout_for(tag, memo.ptr)
                 let payload_align: u64 = 1
                 let payload_size: u64 = 0
                 let packed_end: u64 = tag_layout.size
@@ -1924,7 +1939,7 @@ pub fn tagged_layout(m: BirModule, mut memo: AbiMemo, def: u32) -> Option<EnumLa
                     let v = e.variants[i]
                     if v.fields.len() != 0 { encoding = EnumEncoding.Tagged }
                     let part: Option<TypeLayout> = if is_cell(e, m, i.to_u32()) {
-                        layout(ptr_bytes(memo.ptr), ptr_bytes(memo.ptr))
+                        layout(ptr_bytes(memo.ptr), ptr_align(memo.ptr))
                     } else if v.fields.len() == 0 {
                         layout(0, 1)
                     } else {

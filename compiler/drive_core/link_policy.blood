@@ -250,7 +250,8 @@ pub fn lto_mode() -> LtoMode needs { std.os.Libc } { lto_mode_from(env_text("BLO
 /// and Windows `lld-link` keeps its existing non-LTO default, so neither is opted in here.
 pub fn lto_default_eligible(target: Target) -> bool {
     match target.obj_format() {
-        compiler.ObjFormat.Elf | compiler.ObjFormat.MachO => true
+        compiler.ObjFormat.Elf => !target.is_z80()
+        compiler.ObjFormat.MachO => true
         compiler.ObjFormat.Coff | compiler.ObjFormat.Wasm => false
     }
 }
@@ -1503,6 +1504,10 @@ priv fn link_platform_args(target: Target, kind: LinkKind, purpose: EmitPurpose,
             return out
         }
         compiler.ObjFormat.Elf => {
+            if target.is_z80() {
+                if !skip_gc { out.push("-Wl,--gc-sections") }
+                return out
+            }
             match lld {
                 LinkLld.Versioned { ver } => { out.push("-fuse-ld=lld-$ver"); out.push("-Wl,--no-dependent-libraries") }
                 LinkLld.Lld => { out.push("-fuse-ld=lld"); out.push("-Wl,--no-dependent-libraries") }

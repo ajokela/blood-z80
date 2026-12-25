@@ -514,7 +514,7 @@ priv fn by_value_param_safe_for_argmem(pa: ParamAbi) -> bool {
     match pa {
         .Scalar { value: .Bool | .Scalar | .Words } | .Coerced | .RefPtr { access: .Read, .. } =>
             true
-        .Scalar { value: .Pointer | .Slice | .Function | .Handle | .Str32 }
+        .Scalar { value: .Pointer | .Slice | .Function | .Handle | .Str32 | .Str16 }
         | .RefPtr { access: .SharedInteriorMut | .ExclusiveMut, .. }
         | .UnpackedSlice | .AggregateByMovePtr => false
     }

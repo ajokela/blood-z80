@@ -124,11 +124,12 @@ pub fn tramp_abi_value_bytes(value: AbiValue, ptr: PtrWidth) -> u64 fails { Body
         AbiValue.Scalar { scalar } => scalar_layout(scalar).size
         AbiValue.Pointer => ptr_bytes(ptr)
         // `{ ptr, i64 }` and `{ ptr, i64, i64 }` carry 4 bytes of padding before `i64` on B32.
-        AbiValue.Slice => 16u64
+        AbiValue.Slice => if ptr is PtrWidth.B16 { 10u64 } else { 16u64 }
         AbiValue.Function => 2u64 * ptr_bytes(ptr)
-        AbiValue.Handle => 24u64
+        AbiValue.Handle => if ptr is PtrWidth.B16 { 18u64 } else { 24u64 }
         // `{ ptr, i32, i64, i64 }` is 24 B on B32 and 32 B on B64 (4 B padding after `i32`).
         AbiValue.Str32 => if ptr is PtrWidth.B64 { 32u64 } else { 24u64 }
+        AbiValue.Str16 => 24u64
         AbiValue.Words { lanes } => checked_mul(lanes.len(), 8u64) ?? fail BodyGap { reason: "trampoline: ABI word-lane size overflow" }
     }
 }
@@ -218,13 +219,23 @@ priv fn tramp_slice_bytes(mut body: str, t: Tramp, mut traps: TrapSiteTable, m: 
     let bytes = c_slice_bytes(mut body, m, mut memo, ty, len, j)
     if esz > 1 { tramp_trap_if(mut body, t, mut traps, "assertion_failed", "%djmo$j", "djmok$j") }
     body.push("  %dsa$j = ptrtoint ptr $ptr to i64\n  %dso$j = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %dsa$j, i64 $bytes)\n  %dsw$j = extractvalue { i64, i1 } %dso$j, 1\n")
-    let wrap: str = if memo.ptr is PtrWidth.B32 {
-        body.push("  %dss$j = extractvalue { i64, i1 } %dso$j, 0\n  %dsshi$j = icmp ugt i64 %dss$j, 4294967295\n  %dsw32_$j = or i1 %dsw$j, %dsshi$j\n")
-        if esz > 0 {
-            body.push("  %dsbhi$j = icmp ugt i64 $bytes, 2147483647\n  %dswb32_$j = or i1 %dsw32_$j, %dsbhi$j\n")
-            "%dswb32_$j"
-        } else { "%dsw32_$j" }
-    } else { "%dsw$j" }
+    let wrap: str = match memo.ptr {
+        .B32 => {
+            body.push("  %dss$j = extractvalue { i64, i1 } %dso$j, 0\n  %dsshi$j = icmp ugt i64 %dss$j, 4294967295\n  %dsw32_$j = or i1 %dsw$j, %dsshi$j\n")
+            if esz > 0 {
+                body.push("  %dsbhi$j = icmp ugt i64 $bytes, 2147483647\n  %dswb32_$j = or i1 %dsw32_$j, %dsbhi$j\n")
+                "%dswb32_$j"
+            } else { "%dsw32_$j" }
+        }
+        .B16 => {
+            body.push("  %dss$j = extractvalue { i64, i1 } %dso$j, 0\n  %dsshi$j = icmp ugt i64 %dss$j, 65535\n  %dsw32_$j = or i1 %dsw$j, %dsshi$j\n")
+            if esz > 0 {
+                body.push("  %dsbhi$j = icmp ugt i64 $bytes, 32767\n  %dswb32_$j = or i1 %dsw32_$j, %dsbhi$j\n")
+                "%dswb32_$j"
+            } else { "%dsw32_$j" }
+        }
+        .B64 => "%dsw$j"
+    }
     tramp_trap_if(mut body, t, mut traps, "assertion_failed", wrap, "dswok$j")
     bytes
 }
@@ -250,10 +261,17 @@ pub fn tramp_disjoint(mut body: str, t: Tramp, mut traps: TrapSiteTable, ptr_wid
     for i in 0..rs.len() {
         let p = rs[i].ptr
         body.push("  %dje$i = getelementptr i8, ptr $p, i64 ${rs[i].bytes}\n  %djn$i = icmp ne i64 ${rs[i].bytes}, 0\n  %djpa$i = ptrtoint ptr $p to i64\n  %djwo$i = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %djpa$i, i64 ${rs[i].bytes})\n  %djw$i = extractvalue { i64, i1 } %djwo$i, 1\n")
-        let wrap: str = if ptr_width is PtrWidth.B32 {
-            body.push("  %djws$i = extractvalue { i64, i1 } %djwo$i, 0\n  %djwhi$i = icmp ugt i64 %djws$i, 4294967295\n  %djw32_$i = or i1 %djw$i, %djwhi$i\n")
-            "%djw32_$i"
-        } else { "%djw$i" }
+        let wrap: str = match ptr_width {
+            .B32 => {
+                body.push("  %djws$i = extractvalue { i64, i1 } %djwo$i, 0\n  %djwhi$i = icmp ugt i64 %djws$i, 4294967295\n  %djw32_$i = or i1 %djw$i, %djwhi$i\n")
+                "%djw32_$i"
+            }
+            .B16 => {
+                body.push("  %djws$i = extractvalue { i64, i1 } %djwo$i, 0\n  %djwhi$i = icmp ugt i64 %djws$i, 65535\n  %djw32_$i = or i1 %djw$i, %djwhi$i\n")
+                "%djw32_$i"
+            }
+            .B64 => "%djw$i"
+        }
         tramp_trap_if(mut body, t, mut traps, "assertion_failed", wrap, "djwok$i")
     }
     for pr in pairs {
@@ -355,6 +373,10 @@ priv fn tramp_check_handle_ret(
         .B64 => "%rz"
         .B32 => {
             body.push("  %rhi = icmp ugt i64 %raddr, 4294967295\n  %rbad = or i1 %rz, %rhi\n")
+            "%rbad"
+        }
+        .B16 => {
+            body.push("  %rhi = icmp ugt i64 %raddr, 65535\n  %rbad = or i1 %rz, %rhi\n")
             "%rbad"
         }
     }

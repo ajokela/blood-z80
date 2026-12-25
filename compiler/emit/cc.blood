@@ -66,7 +66,7 @@ priv fn cc_pre_target_flags_resolved(purpose: blood.drive_core.EmitPurpose, targ
     let out = emit_cc_flags_for_resolved(purpose, target, resolved, lto)
     if cc_target_resolved(target) is Option.Some { value: pt } {
         for f in coff_target_flags(pt.profile()) { out.push(f.clone()) }
-        if pt.is_elf() { out.push("-fPIC") }
+        if pt.is_elf() && !pt.is_z80() { out.push("-fPIC") }
     }
     out
 }
@@ -376,7 +376,7 @@ priv fn link_package_with_host(
         false
     }
     let link_fmt = eff_plan.target.obj_format()
-    let is_elf = eff_plan.target.is_elf()
+    let is_elf = eff_plan.target.is_elf() && !eff_plan.target.is_z80()
     let has_shared_dirs = plan.knobs.thinlto_cache_shared
         && plan.thinlto_cache_dir is .Some(p0) && p0 != ""
         && eff_plan.thinlto_cache_dir is .Some(e0) && e0 != ""
@@ -856,7 +856,7 @@ priv fn emit_thinlto_lower_hex(s: str, at: u64, len: u64) -> bool {
 /// shared directory unsynchronized, and Wasm keeps its own per-DB cache.
 pub fn emit_thinlto_cache_dir(host_cache: str, objs_dir: str, cc: CcIdentity, target: blood.drive_core.Target) -> Option<str> {
     let fmt = target.obj_format()
-    if !((fmt is compiler.ObjFormat.Elf) || (fmt is compiler.ObjFormat.Coff)) { return Option.None }
+    if !((fmt is compiler.ObjFormat.Elf && !target.is_z80()) || (fmt is compiler.ObjFormat.Coff)) { return Option.None }
     let Option.Some { value: hc } = emit_host_cache_guard(host_cache, emit_trim_slash(objs_dir)) else { return Option.None }
     let flavor = std.path.host_flavor()
     if !emit_thinlto_hc_valid(flavor, hc) { return Option.None }

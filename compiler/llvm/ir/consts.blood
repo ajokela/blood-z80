@@ -646,7 +646,8 @@ priv fn pack_struct(m: BirModule, mut b: ConstGlobals, mut strings: StaticString
         let BirConstNode.Array { items } = m.baked[fval] else { return Option<u32>.None }
         if items.len() > 1u64 { return Option<u32>.None }
         let .Some(esa) = type_layout(m, mut memo, elem_ty) else { return .None }
-        let cell_al: u64 = if esa.align < 16 { 16 } else { esa.align }
+        let min_cell: u64 = if memo.ptr is PtrWidth.B16 { 2u64 } else { 16u64 }
+        let cell_al: u64 = if esa.align < min_cell { min_cell } else { esa.align }
         blob_zero(mut blob, at, size)
         if items.len() == 0 {
             // Keep the empty sentinel outside `[0..16)` with bit 0 set and `raw & -2`
@@ -656,7 +657,7 @@ priv fn pack_struct(m: BirModule, mut b: ConstGlobals, mut strings: StaticString
         }
         if bake_emit_cached_cell(st.cells, mut blob, at, key, depth) is Option.Some(hit) { return hit }
         if !blob_fits(blob, at, ptr_bytes(blob.ptr)) { return Option<u32>.None }
-        let cell_sz: u64 = if esa.size < 16u64 { 16u64 } else { esa.size }
+        let cell_sz: u64 = if esa.size < min_cell { min_cell } else { esa.size }
         if !bake_take_bytes(mut st, cell_sz) { return Option<u32>.None }
         let block: ConstBlob = zero_blob_at(cell_sz, memo.ptr)
         let .Some(h) = pack_items(m, mut b, mut strings, mut memo, mut st, mut block, 0u64, items, elem_ty, esa.size, depth) else { return Option<u32>.None }
@@ -735,32 +736,37 @@ priv fn pointer(m: BirModule, mut b: ConstGlobals, mut strings: StaticStrings, m
             _ => Option<u32>.None
         }
         BirTypeNode.Buf { elem } | BirTypeNode.Slice { elem } => match node {
-            BirConstNode.Array { items } => if !blob_fits(blob, at, 16u64) {
-                Option<u32>.None
-            } else {
-                let h: u32 = 0u32
-                if items.len() > 0 {
-                    let .Some((sym, bh)) = buf_global(m, mut b, mut strings, mut memo, mut st, items, elem, key, depth) else { return Option<u32>.None }
-                    blob.ptrs.push((at, sym))
-                    h = bh
-                } else if tn is BirTypeNode.Slice {
-                    match bake_lookup_sym(st.bufs, key, depth) {
-                        Option.Some(Option.Some((sym, bh))) => {
-                            blob.ptrs.push((at, sym))
-                            h = bh
-                        }
-                        Option.Some(Option.None) => return Option<u32>.None
-                        Option.None => {
-                            let .Some(sa) = type_layout(m, mut memo, elem) else { return Option<u32>.None }
-                            let al: u64 = if sa.align > BUF_DATA_ALIGN { sa.align } else { BUF_DATA_ALIGN }
-                            let sym = hdr_global(mut b, "buf", 0, al, zero_blob_at(0, memo.ptr))
-                            st.bufs.insert(key, (sym.clone(), 0u32))
-                            blob.ptrs.push((at, sym))
+            BirConstNode.Array { items } => {
+                let len_off: u64 = if blob.ptr is PtrWidth.B16 { 2u64 } else { 8u64 }
+                let min_sz: u64 = len_off + 8u64
+                if !blob_fits(blob, at, min_sz) {
+                    Option<u32>.None
+                } else {
+                    let h: u32 = 0u32
+                    if items.len() > 0 {
+                        let .Some((sym, bh)) = buf_global(m, mut b, mut strings, mut memo, mut st, items, elem, key, depth) else { return Option<u32>.None }
+                        blob.ptrs.push((at, sym))
+                        h = bh
+                    } else if tn is BirTypeNode.Slice {
+                        match bake_lookup_sym(st.bufs, key, depth) {
+                            Option.Some(Option.Some((sym, bh))) => {
+                                blob.ptrs.push((at, sym))
+                                h = bh
+                            }
+                            Option.Some(Option.None) => return Option<u32>.None
+                            Option.None => {
+                                let .Some(sa) = type_layout(m, mut memo, elem) else { return Option<u32>.None }
+                                let min_al = if memo.ptr is PtrWidth.B16 { 1u64 } else { BUF_DATA_ALIGN }
+                                let al: u64 = if sa.align > min_al { sa.align } else { min_al }
+                                let sym = hdr_global(mut b, "buf", 0, al, zero_blob_at(0, memo.ptr))
+                                st.bufs.insert(key, (sym.clone(), 0u32))
+                                blob.ptrs.push((at, sym))
+                            }
                         }
                     }
+                    blob_put_le(mut blob, at + len_off, items.len(), 8)
+                    Option<u32>.Some(h)
                 }
-                blob_put_le(mut blob, at + 8, items.len(), 8)
-                Option<u32>.Some(h)
             }
             _ => Option<u32>.None
         }
@@ -832,7 +838,8 @@ priv fn buf_global(m: BirModule, mut b: ConstGlobals, mut strings: StaticStrings
                 if !fill_bytes(m, items, mut raw) { Option<(str, u32)>.None } else {
                     let blob: ConstBlob = ConstBlob { bytes: raw, ptrs: Vec.new(), ptr: memo.ptr }
                     let h = if items.len() > 0 { 1u32 } else { 0u32 }
-                    Option<(str, u32)>.Some((hdr_global(mut b, "buf", items.len(), BUF_DATA_ALIGN, move blob), h))
+                    let min_al = if memo.ptr is PtrWidth.B16 { 1u64 } else { BUF_DATA_ALIGN }
+                    Option<(str, u32)>.Some((hdr_global(mut b, "buf", items.len(), min_al, move blob), h))
                 }
             }
         } else {
@@ -851,7 +858,8 @@ priv fn pack_buf_items(m: BirModule, mut b: ConstGlobals, mut strings: StaticStr
     if !bake_take_bytes(mut st, total) { return Option<(str, u32)>.None }
     let blob: ConstBlob = zero_blob_at(total, memo.ptr)
     let .Some(h) = pack_items(m, mut b, mut strings, mut memo, mut st, mut blob, 0, items, elem, sa.size, depth) else { return Option<(str, u32)>.None }
-    Option<(str, u32)>.Some((hdr_global(mut b, "buf", items.len(), if sa.align > BUF_DATA_ALIGN { sa.align } else { BUF_DATA_ALIGN }, move blob), h))
+    let min_al = if memo.ptr is PtrWidth.B16 { 1u64 } else { BUF_DATA_ALIGN }
+    Option<(str, u32)>.Some((hdr_global(mut b, "buf", items.len(), if sa.align > min_al { sa.align } else { min_al }, move blob), h))
 }
 
 /// A byte array or buffer's bytes, or `false` when a value is not the `u8` its type promises.
@@ -900,6 +908,7 @@ pub fn const_side_rows(rows: Vec<(str, ConstSide)>) -> Vec<EmitRow> {
                 row
             }
             ConstSide.Hdr { len: _, blob, align } => {
+                let min_al = if blob.ptr is PtrWidth.B16 { 1u64 } else { BUF_DATA_ALIGN }
                 let (ity, ival): (str, str) = render_blob(blob)
                 let row: str = str_cap_seed(sym.len() + ity.len() * 2u64 + ival.len() + 100u64, sym)
                 row.push(" = internal constant <{ ")
@@ -909,7 +918,7 @@ pub fn const_side_rows(rows: Vec<(str, ConstSide)>) -> Vec<EmitRow> {
                 row.push(" ")
                 row.push(ival)
                 row.push(", [8 x i8] zeroinitializer }>, align ")
-                row.push_u64(if align > BUF_DATA_ALIGN { align } else { BUF_DATA_ALIGN })
+                row.push_u64(if align > min_al { align } else { min_al })
                 row
             }
         }

@@ -183,6 +183,19 @@ priv fn emit_lane_sat(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: Lan
     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], ctx.vt, ctx.al)
     let sp = if is_signed_int(ctx.parts.scalar) { "s" } else { "u" }
     let op_n = if kind is LaneOpKind.SatAdd { "add" } else { "sub" }
+    if target_is_z80(ctx.c.target) {
+        let prev = "poison"
+        for i in 0..ctx.w {
+            let cur = if i + 1 == ctx.w { "%lsat_$n" } else { "%lsat_v_${n}_$i" }
+            emit_ir3(mut out, fe, "  %lsat_a_${n}_~0 = extractelement ~1 ~2, i32 ~0\n", n, "$i", ctx.vt, av)
+            emit_ir3(mut out, fe, "  %lsat_b_${n}_~0 = extractelement ~1 ~2, i32 ~0\n", n, "$i", ctx.vt, bv)
+            emit_ir4(mut out, fe, "  %lsat_r_${n}_~0 = call ~1 @llvm.~2.sat.~1(~1 %lsat_a_${n}_~0, ~1 %lsat_b_${n}_~0)\n", n, "$i", ctx.t, "${sp}${op_n}", "")
+            emit_ir4(mut out, fe, "  ~0 = insertelement ~1 ~2, ~3 %lsat_r_${n}_$i, i32 $i\n", n, cur, ctx.vt, prev, ctx.t)
+            prev = cur
+        }
+        bind_lane_vec(mut out, fe, d, ctx.vt, "%lsat_$n", ctx.al)
+        return
+    }
     emit_ir4(mut out, fe, "  %lsat_~n = call ~0 @llvm.~1.sat.v~2(~0 ~3", n, ctx.vt, "${sp}${op_n}", "${ctx.w}${ctx.t}", av)
     emit_ir2(mut out, fe, ", ~0 ~1)\n", n, ctx.vt, bv)
     bind_lane_vec(mut out, fe, d, ctx.vt, "%lsat_$n", ctx.al)
@@ -192,7 +205,8 @@ priv fn emit_lane_reduce_add(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, ds
     let Option.Some(d) = dst else { fail BodyGap { reason: "lane reduce_add missing dst" } }
     let vv = load_lane_value(mut out, mut fe, ctx.c.f, args[0], ctx.vt, ctx.al)
     let dreg = reg_ssa(fe, d)
-    if ctx.parts.float {
+    if ctx.parts.float || target_is_z80(ctx.c.target) {
+        let add_op = if ctx.parts.float { "fadd" } else { "add" }
         let n = fresh_tmp(mut fe)
         if ctx.w == 1 {
             emit_ir3(mut out, fe, "  ~0 = extractelement ~1 ~2, i32 0\n", n, dreg, ctx.vt, vv)
@@ -203,18 +217,18 @@ priv fn emit_lane_reduce_add(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, ds
                 let e = "%lra_e_${n}_$i"
                 emit_ir3(mut out, fe, "  ~0 = extractelement ~1 ~2, i32 ~n\n", i, e, ctx.vt, vv)
                 let to = "%lra_${i}_$n"
-                emit_ir4(mut out, fe, "  ~0 = fadd ~1 ~2, ~3\n", 0, to, ctx.t, acc, e)
+                emit_ir4(mut out, fe, "  ~0 = ${add_op} ~1 ~2, ~3\n", 0, to, ctx.t, acc, e)
                 acc = to
             }
             let last = ctx.w - 1
             let el = "%lra_e_${n}_$last"
             emit_ir3(mut out, fe, "  ~0 = extractelement ~1 ~2, i32 ~n\n", last, el, ctx.vt, vv)
-            if fe.monotonic_contracts {
+            if ctx.parts.float && fe.monotonic_contracts {
                 let raw = "%lra_raw_${n}"
                 emit_ir4(mut out, fe, "  ~0 = fadd ~1 ~2, ~3\n", 0, raw, ctx.t, acc, el)
                 emit_canon_nan(mut out, mut fe, ctx.parts.scalar, dreg, raw)?
             } else {
-                emit_ir4(mut out, fe, "  ~0 = fadd ~1 ~2, ~3\n", 0, dreg, ctx.t, acc, el)
+                emit_ir4(mut out, fe, "  ~0 = ${add_op} ~1 ~2, ~3\n", 0, dreg, ctx.t, acc, el)
             }
         }
     } else {
@@ -227,6 +241,18 @@ priv fn emit_lane_popcount(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst:
     let Option.Some(d) = dst else { fail BodyGap { reason: "lane popcount missing dst" } }
     let n = fresh_tmp(mut fe)
     let vv = load_lane_value(mut out, mut fe, ctx.c.f, args[0], ctx.vt, ctx.al)
+    if target_is_z80(ctx.c.target) {
+        let prev = "poison"
+        for i in 0..ctx.w {
+            let cur = if i + 1 == ctx.w { "%lpc_$n" } else { "%lpc_v_${n}_$i" }
+            emit_ir3(mut out, fe, "  %lpc_e_${n}_~0 = extractelement ~1 ~2, i32 ~0\n", n, "$i", ctx.vt, vv)
+            emit_ir2(mut out, fe, "  %lpc_r_${n}_~0 = call ~1 @llvm.ctpop.~1(~1 %lpc_e_${n}_~0)\n", n, "$i", ctx.t)
+            emit_ir4(mut out, fe, "  ~0 = insertelement ~1 ~2, ~3 %lpc_r_${n}_$i, i32 $i\n", n, cur, ctx.vt, prev, ctx.t)
+            prev = cur
+        }
+        bind_lane_vec(mut out, fe, d, ctx.vt, "%lpc_$n", ctx.al)
+        return
+    }
     emit_ir3(mut out, fe, "  %lpc_~n = call ~0 @llvm.ctpop.v~1(~0 ~2)\n", n, ctx.vt, "${ctx.w}${ctx.t}", vv)
     bind_lane_vec(mut out, fe, d, ctx.vt, "%lpc_$n", ctx.al)
 }
@@ -679,12 +705,13 @@ priv fn push_swizzle128_decl(mut set: Vec<EmitRow>, intr: str) {
     set.push(c_decl(intr, "declare <16 x i8> @$intr(<16 x i8>, <16 x i8>) nounwind readnone"))
 }
 
-/// Declares any LLVM intrinsics required by `BirOp.LaneOp` under `isa`.
-pub fn push_lane_op_decls(m: BirModule, isa: SimdIsa, dotprod: bool, ty: u32, kind: LaneOpKind, mut set: Vec<EmitRow>) {
+/// Declares any LLVM intrinsics required by `BirOp.LaneOp` under `isa` for `target`.
+pub fn push_lane_op_decls(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotprod: bool, ty: u32, kind: LaneOpKind, mut set: Vec<EmitRow>) {
     let Option.Some(parts) = lane_emit_parts(m, ty) else { return }
     let t = parts.lane_text
     let w = parts.width.to_u64()
     let vt = lane_ty_text("<", ">", t, parts.width)
+    let is_z80 = target_is_z80(target)
     match kind {
         LaneOpKind.Fma => {
             let suf = "v${w}${scalar_spelling(parts.scalar)}"
@@ -693,14 +720,22 @@ pub fn push_lane_op_decls(m: BirModule, isa: SimdIsa, dotprod: bool, ty: u32, ki
         LaneOpKind.SatAdd | LaneOpKind.SatSub => {
             let sp = if is_signed_int(parts.scalar) { "s" } else { "u" }
             let op_n = if kind is LaneOpKind.SatAdd { "add" } else { "sub" }
-            let name = "llvm.${sp}${op_n}.sat.v${w}${t}"
-            set.push(c_decl(name, "declare $vt @$name($vt, $vt) nounwind readnone"))
+            if is_z80 {
+                let name = "llvm.${sp}${op_n}.sat.${t}"
+                set.push(c_decl(name, "declare $t @$name($t, $t) nounwind readnone"))
+            } else {
+                let name = "llvm.${sp}${op_n}.sat.v${w}${t}"
+                set.push(c_decl(name, "declare $vt @$name($vt, $vt) nounwind readnone"))
+            }
         }
-        LaneOpKind.ReduceAdd => if !parts.float {
+        LaneOpKind.ReduceAdd => if !parts.float && !is_z80 {
             let name = "llvm.vector.reduce.add.v${w}${t}"
             set.push(c_decl(name, "declare $t @$name($vt) nounwind readnone"))
         }
-        LaneOpKind.PopCount => {
+        LaneOpKind.PopCount => if is_z80 {
+            let name = "llvm.ctpop.${t}"
+            set.push(c_decl(name, "declare $t @$name($t) nounwind readnone"))
+        } else {
             let name = "llvm.ctpop.v${w}${t}"
             set.push(c_decl(name, "declare $vt @$name($vt) nounwind readnone"))
         }

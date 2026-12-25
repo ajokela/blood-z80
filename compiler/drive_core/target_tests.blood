@@ -74,6 +74,7 @@ priv fn target_test_cases() -> Vec<TargetSpecCase> {
             triple: "arm64-apple-watchos10.4-simulator",
         },
         TargetSpecCase { target: ANDROID_ARM64, llvm_target: compiler.LlvmTarget.Aarch64Android, arch: compiler.TargetArch.Aarch64, os: compiler.TargetOsKind.Android, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Android, short: "android-arm64", triple: "aarch64-unknown-linux-android28" },
+        TargetSpecCase { target: Z80_UNKNOWN, llvm_target: compiler.LlvmTarget.Z80Unknown, arch: compiler.TargetArch.Z80, os: compiler.TargetOsKind.BareMetal, obj_format: compiler.ObjFormat.Elf, env: compiler.ParsedEnv.Elf, short: "z80", triple: "z80-unknown-none-elf" },
     ]
 }
 
@@ -142,6 +143,11 @@ test "every target's short name and canonical triple parse back to the same targ
     assert ANDROID_ARM64.triple() == "aarch64-unknown-linux-android28"
     assert ANDROID_ARM64.is_elf() && !ANDROID_ARM64.is_apple() && !ANDROID_ARM64.is_windows() && !ANDROID_ARM64.is_wasm() && !ANDROID_ARM64.is_musl()
     assert ANDROID_ARM64.is_android() && !LINUX_ARM64.is_android()
+    for spell in ["z80", "z80-unknown-none-elf", "z80-unknown-elf", "z80-none-elf"] {
+        assert Target.parse(spell)? == Z80_UNKNOWN
+    }
+    assert Z80_UNKNOWN.triple() == "z80-unknown-none-elf"
+    assert Z80_UNKNOWN.is_z80() && Z80_UNKNOWN.is_elf() && !Z80_UNKNOWN.is_apple() && !Z80_UNKNOWN.is_windows() && !Z80_UNKNOWN.is_wasm()
 }
 
 @budget(max_heap_allocs: 0)
@@ -469,7 +475,7 @@ test "invalid names, bare architectures and unsupported combinations fail Target
     }
 }
 
-test "all twenty canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
+test "all twenty-one canonical targets differ in equality, ordering, hash, Show, triple and Pack bytes" {
     let a: Target = Target.parse("macos-arm64")?
     let b: Target = Target.parse("aarch64-apple-darwin")?
     assert a == b
@@ -481,7 +487,7 @@ test "all twenty canonical targets differ in equality, ordering, hash, Show, tri
     assert !(MACOS_ARM64 == MACOS_X64)
 
     let all = target_test_all_canonical()
-    assert all.len() == 20
+    assert all.len() == 21
     for i in 0..all.len() {
         let ti = all[i]
         assert Target.parse(ti.triple())? == ti
@@ -629,7 +635,7 @@ test "pkg_native_link selects platform-specific manifest sections across targets
             let spec = pkg_native_link(mut d, "repo", "main.blood", win_target)?
             assert spec.libs == ["cbase", "ws2_32"] && spec.frameworks.len() == 0
         }
-        for common_only in ["wasm32-unknown", "wasm32-wasi", "wasm32-unknown-unknown", "wasm32-wasip1", "ios-arm64", "ios-sim-arm64", "maccatalyst-arm64", "tvos-arm64", "visionos-arm64", "watchos-arm64", "android-arm64", "aarch64-unknown-linux-android28"] {
+        for common_only in ["wasm32-unknown", "wasm32-wasi", "wasm32-unknown-unknown", "wasm32-wasip1", "ios-arm64", "ios-sim-arm64", "maccatalyst-arm64", "tvos-arm64", "visionos-arm64", "watchos-arm64", "android-arm64", "aarch64-unknown-linux-android28", "z80", "z80-unknown-none-elf"] {
             let spec = pkg_native_link(mut d, "repo", "main.blood", common_only)?
             assert spec.libs == ["cbase"] && spec.frameworks.len() == 0
         }

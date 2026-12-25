@@ -175,6 +175,7 @@ pub fn llvm_value_ty(value: AbiValue) -> str {
         AbiValue.Function => "{ ptr, ptr }"
         AbiValue.Handle => handle_ty()
         AbiValue.Str32 => str_handle_ty(PtrWidth.B32)
+        AbiValue.Str16 => str_handle_ty(PtrWidth.B16)
         AbiValue.Words { lanes } => {
             let parts: Vec<str> = [match w { WordClass.Double => "double", WordClass.FloatPair => "<2 x float>", WordClass.Int => "i64" } for w in lanes]
             "{ ${c_join(parts)} }"
@@ -212,22 +213,23 @@ pub fn handle_ty() -> str {
     "{ ptr, i64, i64 }"
 }
 
-/// Zero-padding 24-byte `str` LLVM type: `{ ptr, i32, i64, i64 }` on 32-bit so SSO bytes `4..8`
-/// sit in an explicit `i32` field (never SROA-discarded struct padding) and `.rodata` pointers sit
-/// at field `0`; `{ ptr, i64, i64 }` on 64-bit.
+/// Zero-padding 24-byte `str` LLVM type: `{ ptr, i32, i64, i64 }` on 32-bit, `{ ptr, i16, i32, i64, i64 }`
+/// on 16-bit so SSO bytes sit in explicit fields (never SROA-discarded struct padding) and `.rodata`
+/// pointers sit at field `0`; `{ ptr, i64, i64 }` on 64-bit.
 pub fn str_handle_ty(ptr: PtrWidth) -> str {
     match ptr {
         PtrWidth.B64 => "{ ptr, i64, i64 }"
         PtrWidth.B32 => "{ ptr, i32, i64, i64 }"
+        PtrWidth.B16 => "{ ptr, i16, i32, i64, i64 }"
     }
 }
 
 pub fn str_len_idx(ptr: PtrWidth) -> u64 {
-    match ptr { PtrWidth.B64 => 1, PtrWidth.B32 => 2 }
+    match ptr { PtrWidth.B64 => 1, PtrWidth.B32 => 2, PtrWidth.B16 => 3 }
 }
 
 pub fn str_cap_idx(ptr: PtrWidth) -> u64 {
-    match ptr { PtrWidth.B64 => 2, PtrWidth.B32 => 3 }
+    match ptr { PtrWidth.B64 => 2, PtrWidth.B32 => 3, PtrWidth.B16 => 4 }
 }
 
 /// `ty`'s memory type: what a slot, a field of a struct, tuple, variant or array, a capture and a
@@ -569,7 +571,11 @@ priv fn push_cached_plan_members(mut out: str, m: BirModule, mut memo: EmitMemo,
 pub fn push_struct_typedef(mut out: str, m: BirModule, mut memo: EmitMemo, def: u32, s: BirStructDef) {
     out.push(struct_type_name_in(m, memo, def)); out.push(" = type ")
     if is_std_box_struct(s.fields, s.field_ranges, m.types) {
-        out.push(if memo.abi.ptr is PtrWidth.B32 { "{ i32 }\n" } else { "{ i64 }\n" })
+        out.push(match memo.abi.ptr {
+            PtrWidth.B64 => "{ i64 }\n"
+            PtrWidth.B32 => "{ i32 }\n"
+            PtrWidth.B16 => "{ i16 }\n"
+        })
         return
     }
     let idx = ensure_struct_plan(m, mut memo.abi, def)

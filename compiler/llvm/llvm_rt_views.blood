@@ -40,7 +40,8 @@ priv fn emit_ir_esc(mut out: str, ptr: PtrWidth, b: u8, n: u64, mut ns: str, ops
         51u8 => out.push(ops.d)
         104u8 => out.push(handle_ty())
         115u8 => out.push(str_handle_ty(ptr))
-        112u8 => out.push_u64(ptr_bytes(ptr))
+        112u8 => out.push_u64(ptr_align(ptr))
+        119u8 => out.push_u64(if ptr is PtrWidth.B16 { 1u64 } else { 8u64 })
         84u8 => out.push(cold_branch_prof(ColdEdge.Then))
         69u8 => out.push(cold_branch_prof(ColdEdge.Else))
         114u8 => out.push("\n")
@@ -165,15 +166,15 @@ priv fn emit_str_from_utf8_sso(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bir
     let sym = rt_symbol_in(m, memo, "std.rt.str_copy_bytes")?
     if !trap_has_sso_pack(mut fe.traps) {
         let ht = str_handle_ty(fe.ptr_width); let tb = SSO_TAG_BASE; let w = cold_branch_prof(ColdEdge.Else)
-        let pack_ret: str = if fe.ptr_width is PtrWidth.B32 {
-            "  %wp = inttoptr i64 %w0 to ptr\n  %w0h = lshr i64 %w0, 32\n  %w0hi = trunc i64 %w0h to i32\n  %s0 = insertvalue ${ht} poison, ptr %wp, 0\n  %s0b = insertvalue ${ht} %s0, i32 %w0hi, 1\n  %s1 = insertvalue ${ht} %s0b, i64 %w1, 2\n  %s2 = insertvalue ${ht} %s1, i64 %tg, 3\n  ret ${ht} %s2\n"
-        } else {
-            "  %wp = inttoptr i64 %w0 to ptr\n  %s0 = insertvalue ${ht} poison, ptr %wp, 0\n  %s1 = insertvalue ${ht} %s0, i64 %w1, 1\n  %s2 = insertvalue ${ht} %s1, i64 %tg, 2\n  ret ${ht} %s2\n"
+        let pack_ret: str = match fe.ptr_width {
+            PtrWidth.B16 => "  %wp = inttoptr i64 %w0 to ptr\n  %w0a = lshr i64 %w0, 16\n  %w0a16 = trunc i64 %w0a to i16\n  %w0h = lshr i64 %w0, 32\n  %w0hi = trunc i64 %w0h to i32\n  %s0 = insertvalue ${ht} poison, ptr %wp, 0\n  %s0a = insertvalue ${ht} %s0, i16 %w0a16, 1\n  %s0b = insertvalue ${ht} %s0a, i32 %w0hi, 2\n  %s1 = insertvalue ${ht} %s0b, i64 %w1, 3\n  %s2 = insertvalue ${ht} %s1, i64 %tg, 4\n  ret ${ht} %s2\n"
+            PtrWidth.B32 => "  %wp = inttoptr i64 %w0 to ptr\n  %w0h = lshr i64 %w0, 32\n  %w0hi = trunc i64 %w0h to i32\n  %s0 = insertvalue ${ht} poison, ptr %wp, 0\n  %s0b = insertvalue ${ht} %s0, i32 %w0hi, 1\n  %s1 = insertvalue ${ht} %s0b, i64 %w1, 2\n  %s2 = insertvalue ${ht} %s1, i64 %tg, 3\n  ret ${ht} %s2\n"
+            PtrWidth.B64 => "  %wp = inttoptr i64 %w0 to ptr\n  %s0 = insertvalue ${ht} poison, ptr %wp, 0\n  %s1 = insertvalue ${ht} %s0, i64 %w1, 1\n  %s2 = insertvalue ${ht} %s1, i64 %tg, 2\n  ret ${ht} %s2\n"
         }
-        let hpack_ret: str = if fe.ptr_width is PtrWidth.B32 {
-            "  %hwp = inttoptr i64 %h0 to ptr\n  %h0h = lshr i64 %h0, 32\n  %h0hi = trunc i64 %h0h to i32\n  %hs0 = insertvalue ${ht} poison, ptr %hwp, 0\n  %hs0b = insertvalue ${ht} %hs0, i32 %h0hi, 1\n  %hs1 = insertvalue ${ht} %hs0b, i64 %h1, 2\n  %hs2 = insertvalue ${ht} %hs1, i64 %hw2t, 3\n  ret ${ht} %hs2\n"
-        } else {
-            "  %hwp = inttoptr i64 %h0 to ptr\n  %hs0 = insertvalue ${ht} poison, ptr %hwp, 0\n  %hs1 = insertvalue ${ht} %hs0, i64 %h1, 1\n  %hs2 = insertvalue ${ht} %hs1, i64 %hw2t, 2\n  ret ${ht} %hs2\n"
+        let hpack_ret: str = match fe.ptr_width {
+            PtrWidth.B16 => "  %hwp = inttoptr i64 %h0 to ptr\n  %h0a = lshr i64 %h0, 16\n  %h0a16 = trunc i64 %h0a to i16\n  %h0h = lshr i64 %h0, 32\n  %h0hi = trunc i64 %h0h to i32\n  %hs0 = insertvalue ${ht} poison, ptr %hwp, 0\n  %hs0a = insertvalue ${ht} %hs0, i16 %h0a16, 1\n  %hs0b = insertvalue ${ht} %hs0a, i32 %h0hi, 2\n  %hs1 = insertvalue ${ht} %hs0b, i64 %h1, 3\n  %hs2 = insertvalue ${ht} %hs1, i64 %hw2t, 4\n  ret ${ht} %hs2\n"
+            PtrWidth.B32 => "  %hwp = inttoptr i64 %h0 to ptr\n  %h0h = lshr i64 %h0, 32\n  %h0hi = trunc i64 %h0h to i32\n  %hs0 = insertvalue ${ht} poison, ptr %hwp, 0\n  %hs0b = insertvalue ${ht} %hs0, i32 %h0hi, 1\n  %hs1 = insertvalue ${ht} %hs0b, i64 %h1, 2\n  %hs2 = insertvalue ${ht} %hs1, i64 %hw2t, 3\n  ret ${ht} %hs2\n"
+            PtrWidth.B64 => "  %hwp = inttoptr i64 %h0 to ptr\n  %hs0 = insertvalue ${ht} poison, ptr %hwp, 0\n  %hs1 = insertvalue ${ht} %hs0, i64 %h1, 1\n  %hs2 = insertvalue ${ht} %hs1, i64 %hw2t, 2\n  ret ${ht} %hs2\n"
         }
         let h = "define internal fastcc ${ht} @__blood_sso_pack(ptr readonly %p, i64 %l, i64 %site) alwaysinline nounwind #0 {\nentry:\n  %le15 = icmp ule i64 %l, 15\n  br i1 %le15, label %fast, label %hi${w}\nfast:\n  %ge8 = icmp uge i64 %l, 8\n  br i1 %ge8, label %b8, label %lt8\nb8:\n  %w08 = load i64, ptr %p, align 1\n  %gt8 = icmp ugt i64 %l, 8\n  br i1 %gt8, label %b9, label %pack\nb9:\n  %o8 = sub nuw nsw i64 %l, 8\n  %pt8 = getelementptr inbounds i8, ptr %p, i64 %o8\n  %wt8 = load i64, ptr %pt8, align 1\n  %r8 = sub nuw nsw i64 16, %l\n  %rb8 = shl nuw nsw i64 %r8, 3\n  %w19 = lshr i64 %wt8, %rb8\n  br label %pack\nlt8:\n  %ge4 = icmp uge i64 %l, 4\n  br i1 %ge4, label %b4, label %lt4\nb4:\n  %lo4 = load i32, ptr %p, align 1\n  %lo4z = zext i32 %lo4 to i64\n  %o4 = sub nuw nsw i64 %l, 4\n  %pt4 = getelementptr inbounds i8, ptr %p, i64 %o4\n  %hi4 = load i32, ptr %pt4, align 1\n  %hi4z = zext i32 %hi4 to i64\n  %sh4 = shl nuw nsw i64 %o4, 3\n  %hi4s = shl i64 %hi4z, %sh4\n  %w04 = or i64 %lo4z, %hi4s\n  br label %pack\n"
         h.push("lt4:\n  %ge2 = icmp uge i64 %l, 2\n  br i1 %ge2, label %b2, label %lt2\nb2:\n  %lo2 = load i16, ptr %p, align 1\n  %lo2z = zext i16 %lo2 to i64\n  %eq2 = icmp eq i64 %l, 2\n  br i1 %eq2, label %pack, label %b3\nb3:\n  %p2 = getelementptr inbounds i8, ptr %p, i64 2\n  %b2v = load i8, ptr %p2, align 1\n  %b2z = zext i8 %b2v to i64\n  %b2s = shl nuw nsw i64 %b2z, 16\n  %w03 = or i64 %lo2z, %b2s\n  br label %pack\nlt2:\n  %nz = icmp ne i64 %l, 0\n  br i1 %nz, label %b1, label %pack\nb1:\n  %b0 = load i8, ptr %p, align 1\n  %w01 = zext i8 %b0 to i64\n  br label %pack\npack:\n  %w0 = phi i64 [ %w08, %b8 ], [ %w08, %b9 ], [ %w04, %b4 ], [ %lo2z, %b2 ], [ %w03, %b3 ], [ %w01, %b1 ], [ 0, %lt2 ]\n  %w1 = phi i64 [ 0, %b8 ], [ %w19, %b9 ], [ 0, %b4 ], [ 0, %b2 ], [ 0, %b3 ], [ 0, %b1 ], [ 0, %lt2 ]\n  %tg0 = or i64 %l, ${tb}\n  %tg = shl i64 %tg0, ${SSO_TAG_SHIFT}\n${pack_ret}")
@@ -183,14 +184,14 @@ priv fn emit_str_from_utf8_sso(mut out: str, mut fe: FnEmitter, c: FnCtx, m: Bir
     let attr: str = if (match fe.at { .Some(pos) => block_on_cycle(fe.cycles, pos.block), .None => false }) { " alwaysinline" } else { "" }
     let site = rt_site(mut out, mut fe); let n = fresh_tmp(mut fe)
     emit_ir4(mut out, fe, "  %str_result_~n = call fastcc ~s @__blood_sso_pack(ptr ~0, i64 ~1, i64 ~2)~3\n", n, p, l, site, attr)
-    emit_ir1(mut out, fe, "  store ~s %str_result_~n, ptr %areg_~0, align 8\n", n, ir_id("", dst.to_u64()))
+    emit_ir1(mut out, fe, "  store ~s %str_result_~n, ptr %areg_~0, align ~w\n", n, ir_id("", dst.to_u64()))
 }
 
 pub fn rt_str_copy_result(mut out: str, mut fe: FnEmitter, m: BirModule, memo: EmitMemo, dst: u32, addr: str, len_expr: str, site: str) fails { BodyGap } {
     let sym = rt_symbol_in(m, memo, "std.rt.str_copy_bytes")?
     let n = fresh_tmp(mut fe)
     emit_ir4(mut out, fe, "  %str_result_~n = call fastcc ~s ~0(i64 ~1, i64 ~2, i64 ~3)\n", n, sym, addr, len_expr, site)
-    emit_ir1(mut out, fe, "  store ~s %str_result_~n, ptr %areg_~0, align 8\n", n, ir_id("", dst.to_u64()))
+    emit_ir1(mut out, fe, "  store ~s %str_result_~n, ptr %areg_~0, align ~w\n", n, ir_id("", dst.to_u64()))
 }
 
 pub fn rt_bounds_trap(mut out: str, mut fe: FnEmitter) {
@@ -227,11 +228,12 @@ priv fn str_handle_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
     let s = text_parts(mut out, mut fe, c, m, reg)
     let n = fresh_tmp(mut fe)
     let tmp = ir_id("%svh_", n)
-    c_push_entry_alloca(mut fe, tmp, str_handle_ty(fe.ptr_width), 8)
-    if fe.ptr_width is PtrWidth.B32 {
-        emit_ir3(mut out, fe, "  %svh0_~n = insertvalue ~s poison, ptr ~0, 0\n  %svh0b_~n = insertvalue ~s %svh0_~n, i32 0, 1\n  %svh1_~n = insertvalue ~s %svh0b_~n, i64 ~1, 2\n  %svh2_~n = insertvalue ~s %svh1_~n, i64 ${str_cap_borrowed_word()}, 3\n  store ~s %svh2_~n, ptr ~2, align 8\n", n, s.ptr, s.len, tmp)
-    } else {
-        emit_ir3(mut out, fe, "  %svh0_~n = insertvalue ~s poison, ptr ~0, 0\n  %svh1_~n = insertvalue ~s %svh0_~n, i64 ~1, 1\n  %svh2_~n = insertvalue ~s %svh1_~n, i64 ${str_cap_borrowed_word()}, 2\n  store ~s %svh2_~n, ptr ~2, align 8\n", n, s.ptr, s.len, tmp)
+    let al = if fe.ptr_width is PtrWidth.B16 { 1u64 } else { 8u64 }
+    c_push_entry_alloca(mut fe, tmp, str_handle_ty(fe.ptr_width), al)
+    match fe.ptr_width {
+        PtrWidth.B16 => emit_ir3(mut out, fe, "  %svh0_~n = insertvalue ~s poison, ptr ~0, 0\n  %svh0a_~n = insertvalue ~s %svh0_~n, i16 0, 1\n  %svh0b_~n = insertvalue ~s %svh0a_~n, i32 0, 2\n  %svh1_~n = insertvalue ~s %svh0b_~n, i64 ~1, 3\n  %svh2_~n = insertvalue ~s %svh1_~n, i64 ${str_cap_borrowed_word()}, 4\n  store ~s %svh2_~n, ptr ~2, align 1\n", n, s.ptr, s.len, tmp)
+        PtrWidth.B32 => emit_ir3(mut out, fe, "  %svh0_~n = insertvalue ~s poison, ptr ~0, 0\n  %svh0b_~n = insertvalue ~s %svh0_~n, i32 0, 1\n  %svh1_~n = insertvalue ~s %svh0b_~n, i64 ~1, 2\n  %svh2_~n = insertvalue ~s %svh1_~n, i64 ${str_cap_borrowed_word()}, 3\n  store ~s %svh2_~n, ptr ~2, align 8\n", n, s.ptr, s.len, tmp)
+        PtrWidth.B64 => emit_ir3(mut out, fe, "  %svh0_~n = insertvalue ~s poison, ptr ~0, 0\n  %svh1_~n = insertvalue ~s %svh0_~n, i64 ~1, 1\n  %svh2_~n = insertvalue ~s %svh1_~n, i64 ${str_cap_borrowed_word()}, 2\n  store ~s %svh2_~n, ptr ~2, align 8\n", n, s.ptr, s.len, tmp)
     }
     tmp
 }
@@ -255,8 +257,9 @@ priv fn emit_str_eq_lit(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
     let n = fresh_tmp(mut fe)
     let len_s = "${lit.len}"
     let len_ty = rt_c_ty_str(.Size, fe.ptr_width)
+    let ret_ty = rt_c_ty_str(.CInt, fe.ptr_width)
     emit_ir2(mut out, fe, "  br label %veq_pre_~n\nveq_pre_~:  %veql_~n = icmp eq i64 ~0, ~1\n  br i1 %veql_~n, label %veq_cmp_~n, label %veq_done_~n\nveq_cmp_~:", n, a.len, len_s)
-    emit_ir4(mut out, fe, "  %veqm_~n = call i32 @memcmp(ptr ~0, ptr ~1, ~2 ~3)\n  %veqr_~n = icmp eq i32 %veqm_~n, 0\n  br label %veq_done_~n\nveq_done_~:", n, a.ptr, lit.sym, len_ty, len_s)
+    emit_ir4(mut out, fe, "  %veqm_~n = call ${ret_ty} @memcmp(ptr ~0, ptr ~1, ~2 ~3)\n  %veqr_~n = icmp eq ${ret_ty} %veqm_~n, 0\n  br label %veq_done_~n\nveq_done_~:", n, a.ptr, lit.sym, len_ty, len_s)
     emit_ir1(mut out, fe, "  ~0 = phi i1 [ false, %veq_pre_~n ], [ %veqr_~n, %veq_cmp_~n ]\n", n, d)
 }
 
@@ -395,8 +398,8 @@ priv struct StrPushSlowOperands {
 /// bypass) or no `%sp_fast_~n` block (such as oversized literals) must leave `forward_len` `false`.
 priv fn emit_str_push_slow(mut out: str, mut fe: FnEmitter, n: u64, ops: StrPushSlowOperands, forward_len: bool = false) {
     let tmp = ir_id("%sptmp_", n)
-    c_push_entry_alloca(mut fe, tmp, str_handle_ty(fe.ptr_width), 8)
-    emit_ir2(mut out, fe, "  %sp_cur_~n = load ~s, ptr ~0, align 8\n  store ~s %sp_cur_~n, ptr ~1, align 8\n", n, ops.p, tmp)
+    c_push_entry_alloca(mut fe, tmp, str_handle_ty(fe.ptr_width), if fe.ptr_width is PtrWidth.B16 { 1u64 } else { 8u64 })
+    emit_ir2(mut out, fe, "  %sp_cur_~n = load ~s, ptr ~0, align ~w\n  store ~s %sp_cur_~n, ptr ~1, align ~w\n", n, ops.p, tmp)
     let site = rt_site(mut out, mut fe)
     let place_arg = rt_address(mut out, mut fe, tmp)
     let src_arg = rt_address(mut out, mut fe, ops.src_ptr)
@@ -409,10 +412,10 @@ priv fn emit_str_push_slow(mut out: str, mut fe: FnEmitter, n: u64, ops: StrPush
     if forward_len {
         let li = str_len_idx(fe.ptr_width)
         let ci = str_cap_idx(fe.ptr_width)
-        emit_ir3(mut out, fe, "i64 ~0) noinline\n  store ~s %sp_new_~1, ptr ~2, align 8\n", n, site, sn_s, ops.p)
+        emit_ir3(mut out, fe, "i64 ~0) noinline\n  store ~s %sp_new_~1, ptr ~2, align ~w\n", n, site, sn_s, ops.p)
         emit_ir1(mut out, fe, "  %sp_sw1_~n = extractvalue ~s %sp_new_~0, $li\n  %sp_sc_~n = extractvalue ~s %sp_new_~0, $ci\n  %sp_ssso_~n = icmp slt i64 %sp_sc_~n, ${sso_ceil_word()}\n  %sp_ssh_~n = lshr i64 %sp_sc_~n, ${SSO_TAG_SHIFT}\n  %sp_ssl_~n = and i64 %sp_ssh_~n, ${SSO_LEN_MASK}\n  %sp_slen_~n = select i1 %sp_ssso_~n, i64 %sp_ssl_~n, i64 %sp_sw1_~n\n  br label %sp_done_~n\nsp_done_~:  %sp_outl_~n = phi i64 [ %sp_sum_~n, %sp_fast_~n ], [ %sp_slen_~n, %sp_slow_~n ]\n", n, sn_s)
     } else {
-        emit_ir3(mut out, fe, "i64 ~0) noinline\n  store ~s %sp_new_~1, ptr ~2, align 8\n  br label %sp_done_~n\nsp_done_~:", n, site, sn_s, ops.p)
+        emit_ir3(mut out, fe, "i64 ~0) noinline\n  store ~s %sp_new_~1, ptr ~2, align ~w\n  br label %sp_done_~n\nsp_done_~:", n, site, sn_s, ops.p)
     }
 }
 
@@ -420,7 +423,7 @@ priv fn emit_str_push_slow(mut out: str, mut fe: FnEmitter, n: u64, ops: StrPush
 priv fn emit_str_push_len_cap(mut out: str, fe: FnEmitter, n: u64, p: str) {
     let li = str_len_idx(fe.ptr_width)
     let ci = str_cap_idx(fe.ptr_width)
-    emit_ir1(mut out, fe, "  %sp_ng_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $li\n  %sp_n_~n = load i64, ptr %sp_ng_~n, align 8\n  %sp_cg_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $ci\n  %sp_c_~n = load i64, ptr %sp_cg_~n, align 8\n", n, p)
+    emit_ir1(mut out, fe, "  %sp_ng_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $li\n  %sp_n_~n = load i64, ptr %sp_ng_~n, align ~w\n  %sp_cg_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $ci\n  %sp_c_~n = load i64, ptr %sp_cg_~n, align ~w\n", n, p)
 }
 
 /// Skip an empty dynamic `StrPush`, enter `sp_chk_~n`, and load destination data pointer `%sp_d_~n`.
@@ -433,7 +436,7 @@ priv fn emit_str_push_tail(mut out: str, mut fe: FnEmitter, n: u64, p: str, push
     emit_ir1(mut out, fe, "  %sp_pos_~n = icmp sgt i64 %sp_c_~n, 0\n  %sp_nn_~n = icmp ne ptr %sp_d_~n, null\n  %sp_le_~n = icmp ule i64 %sp_n_~n, %sp_c_~n\n  %sp_rem_~n = sub i64 %sp_c_~n, %sp_n_~n\n  %sp_fit_~n = icmp ule i64 ~0, %sp_rem_~n\n  %sp_ok0_~n = and i1 %sp_pos_~n, %sp_nn_~n\n  %sp_ok1_~n = and i1 %sp_le_~n, %sp_fit_~n\n  %sp_go_~n = and i1 %sp_ok0_~n, %sp_ok1_~n\n  br i1 %sp_go_~n, label %sp_fast_~n, label %sp_slow_~n~E\nsp_fast_~:", n, s.len)
     if stack_handle { emit_ir1(mut out, fe, "  call void @llvm.assume(i1 true) [ \"separate_storage\"(ptr %sp_d_~n, ptr ~0) ]\n", n, p) }
     emit_unsigned_gep(mut out, fe, ir_id("%sp_tail_", n), ir_id("%sp_taili_", n), "i8", ir_id("%sp_d_", n), ir_id("%sp_n_", n))
-    emit_ir2(mut out, fe, "  call void @llvm.memmove.p0.p0.i64(ptr align 1 %sp_tail_~n, ptr align 1 ~1, i64 ~0, i1 false)\n  %sp_sum_~n = add nuw nsw i64 %sp_n_~n, ~0\n  store i64 %sp_sum_~n, ptr %sp_ng_~n, align 8\n  br label %sp_done_~n\nsp_slow_~:", n, s.len, s.ptr)
+    emit_ir2(mut out, fe, "  call void @llvm.memmove.p0.p0.i64(ptr align 1 %sp_tail_~n, ptr align 1 ~1, i64 ~0, i1 false)\n  %sp_sum_~n = add nuw nsw i64 %sp_n_~n, ~0\n  store i64 %sp_sum_~n, ptr %sp_ng_~n, align ~w\n  br label %sp_done_~n\nsp_slow_~:", n, s.len, s.ptr)
     emit_str_push_slow(mut out, mut fe, n, StrPushSlowOperands { p: p, sym: push, src_ptr: s.ptr, src_len: s.len })
 }
 
@@ -501,7 +504,7 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
                 let sym = rt_symbol_in(m, memo, "std.rt.str_slice_v2")?
                 let n = fresh_tmp(mut fe)
                 emit_ir4(mut out, fe, "  %str_result_~n = call fastcc ~s ~0(ptr ~1, i64 ~2, i64 ~3, ", n, sym, src_ptr, lo, hi)
-                let tail: str = if c.ownership.regs[dst.to_u64()].borrowed { "i1 true, i64 ~0)\n  store ~s %str_result_~n, ptr %areg_~1, align 8\n" } else { "i1 false, i64 ~0)\n  store ~s %str_result_~n, ptr %areg_~1, align 8\n" }
+                let tail: str = if c.ownership.regs[dst.to_u64()].borrowed { "i1 true, i64 ~0)\n  store ~s %str_result_~n, ptr %areg_~1, align ~w\n" } else { "i1 false, i64 ~0)\n  store ~s %str_result_~n, ptr %areg_~1, align ~w\n" }
                 emit_ir2(mut out, fe, tail, n, site, ir_id("", dst.to_u64()))
             }
         }
@@ -527,10 +530,10 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
                 let a = text_parts(mut out, mut fe, c, m, lhs)
                 let b = text_parts(mut out, mut fe, c, m, rhs)
                 let n = fresh_tmp(mut fe)
-                if fe.ptr_width is PtrWidth.B32 {
-                    emit_ir4(mut out, fe, "  br label %veq_pre_~n\nveq_pre_~:  %veql_~n = icmp eq i64 ~0, ~1\n  br i1 %veql_~n, label %veq_nz_~n, label %veq_done_~n\nveq_nz_~:  %veqz_~n = icmp eq i64 ~0, 0\n  br i1 %veqz_~n, label %veq_done_~n, label %veq_cmp_~n\nveq_cmp_~:  %veqn_~n = trunc i64 ~0 to i32\n  %veqm_~n = call i32 @memcmp(ptr ~2, ptr ~3, i32 %veqn_~n)\n  %veqr_~n = icmp eq i32 %veqm_~n, 0\n  br label %veq_done_~n\nveq_done_~:", n, a.len, b.len, a.ptr, b.ptr)
-                } else {
-                    emit_ir4(mut out, fe, "  br label %veq_pre_~n\nveq_pre_~:  %veql_~n = icmp eq i64 ~0, ~1\n  br i1 %veql_~n, label %veq_nz_~n, label %veq_done_~n\nveq_nz_~:  %veqz_~n = icmp eq i64 ~0, 0\n  br i1 %veqz_~n, label %veq_done_~n, label %veq_cmp_~n\nveq_cmp_~:  %veqm_~n = call i32 @memcmp(ptr ~2, ptr ~3, i64 ~0)\n  %veqr_~n = icmp eq i32 %veqm_~n, 0\n  br label %veq_done_~n\nveq_done_~:", n, a.len, b.len, a.ptr, b.ptr)
+                match fe.ptr_width {
+                    PtrWidth.B16 => emit_ir4(mut out, fe, "  br label %veq_pre_~n\nveq_pre_~:  %veql_~n = icmp eq i64 ~0, ~1\n  br i1 %veql_~n, label %veq_nz_~n, label %veq_done_~n\nveq_nz_~:  %veqz_~n = icmp eq i64 ~0, 0\n  br i1 %veqz_~n, label %veq_done_~n, label %veq_cmp_~n\nveq_cmp_~:  %veqn_~n = trunc i64 ~0 to i16\n  %veqm_~n = call i16 @memcmp(ptr ~2, ptr ~3, i16 %veqn_~n)\n  %veqr_~n = icmp eq i16 %veqm_~n, 0\n  br label %veq_done_~n\nveq_done_~:", n, a.len, b.len, a.ptr, b.ptr)
+                    PtrWidth.B32 => emit_ir4(mut out, fe, "  br label %veq_pre_~n\nveq_pre_~:  %veql_~n = icmp eq i64 ~0, ~1\n  br i1 %veql_~n, label %veq_nz_~n, label %veq_done_~n\nveq_nz_~:  %veqz_~n = icmp eq i64 ~0, 0\n  br i1 %veqz_~n, label %veq_done_~n, label %veq_cmp_~n\nveq_cmp_~:  %veqn_~n = trunc i64 ~0 to i32\n  %veqm_~n = call i32 @memcmp(ptr ~2, ptr ~3, i32 %veqn_~n)\n  %veqr_~n = icmp eq i32 %veqm_~n, 0\n  br label %veq_done_~n\nveq_done_~:", n, a.len, b.len, a.ptr, b.ptr)
+                    PtrWidth.B64 => emit_ir4(mut out, fe, "  br label %veq_pre_~n\nveq_pre_~:  %veql_~n = icmp eq i64 ~0, ~1\n  br i1 %veql_~n, label %veq_nz_~n, label %veq_done_~n\nveq_nz_~:  %veqz_~n = icmp eq i64 ~0, 0\n  br i1 %veqz_~n, label %veq_done_~n, label %veq_cmp_~n\nveq_cmp_~:  %veqm_~n = call i32 @memcmp(ptr ~2, ptr ~3, i64 ~0)\n  %veqr_~n = icmp eq i32 %veqm_~n, 0\n  br label %veq_done_~n\nveq_done_~:", n, a.len, b.len, a.ptr, b.ptr)
                 }
                 emit_ir1(mut out, fe, "  ~0 = phi i1 [ false, %veq_pre_~n ], [ true, %veq_nz_~n ], [ %veqr_~n, %veq_cmp_~n ]\n", n, reg_ssa(fe, dst))
             } else {
@@ -553,7 +556,7 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
             let sym = rt_symbol_in(m, memo, "std.rt.str_join")?
             let n = fresh_tmp(mut fe)
             emit_ir4(mut out, fe, "  %str_result_~n = call fastcc ~s ~0(ptr ~1, ptr ~2, i64 ~3)\n", n, sym, lp, rp, site)
-            emit_ir1(mut out, fe, "  store ~s %str_result_~n, ptr %areg_~0, align 8\n", n, ir_id("", dst.to_u64()))
+            emit_ir1(mut out, fe, "  store ~s %str_result_~n, ptr %areg_~0, align ~w\n", n, ir_id("", dst.to_u64()))
         }
         BirOp.StrPush { place, src } => {
             invalidate_union_caps(mut out, fe, place)
@@ -569,10 +572,10 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
                         let li = str_len_idx(fe.ptr_width)
                         let ci = str_cap_idx(fe.ptr_width)
                         // `cap > 0` excludes SSO/borrowed/immortal handles and implies non-SSO `len < CAP_LIMIT` (B64) / `<= i32::MAX` (B32), so `len + lit.len` (with `lit.len <= i64::MAX`) cannot wrap `u64`.
-                        emit_ir2(mut out, fe, "  %sp_ng_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $li\n  %sp_n_~n = load i64, ptr %sp_ng_~n, align 8\n  %sp_cg_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $ci\n  %sp_c_~n = load i64, ptr %sp_cg_~n, align 8\n  %sp_pos_~n = icmp sgt i64 %sp_c_~n, 0\n  br i1 %sp_pos_~n, label %sp_chk_~n, label %sp_slow_~n~E\nsp_chk_~:  %sp_sum_~n = add nuw i64 %sp_n_~n, ~1\n  %sp_go_~n = icmp ule i64 %sp_sum_~n, %sp_c_~n\n  br i1 %sp_go_~n, label %sp_fast_~n, label %sp_slow_~n~E\nsp_fast_~:  %sp_dg_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 0\n  %sp_d_~n = load ptr, ptr %sp_dg_~n, align ~p\n", n, p, l_s)
+                        emit_ir2(mut out, fe, "  %sp_ng_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $li\n  %sp_n_~n = load i64, ptr %sp_ng_~n, align ~w\n  %sp_cg_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 $ci\n  %sp_c_~n = load i64, ptr %sp_cg_~n, align ~w\n  %sp_pos_~n = icmp sgt i64 %sp_c_~n, 0\n  br i1 %sp_pos_~n, label %sp_chk_~n, label %sp_slow_~n~E\nsp_chk_~:  %sp_sum_~n = add nuw i64 %sp_n_~n, ~1\n  %sp_go_~n = icmp ule i64 %sp_sum_~n, %sp_c_~n\n  br i1 %sp_go_~n, label %sp_fast_~n, label %sp_slow_~n~E\nsp_fast_~:  %sp_dg_~n = getelementptr inbounds ~s, ptr ~0, i64 0, i32 0\n  %sp_d_~n = load ptr, ptr %sp_dg_~n, align ~p\n", n, p, l_s)
                         if stack_handle { emit_ir1(mut out, fe, "  call void @llvm.assume(i1 true) [ \"separate_storage\"(ptr %sp_d_~n, ptr ~0) ]\n", n, p) }
                         emit_unsigned_gep(mut out, fe, ir_id("%sp_tail_", n), ir_id("%sp_taili_", n), "i8", ir_id("%sp_d_", n), ir_id("%sp_n_", n))
-                        emit_ir2(mut out, fe, "  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %sp_tail_~n, ptr align 1 ~1, i64 ~0, i1 false)\n  store i64 %sp_sum_~n, ptr %sp_ng_~n, align 8\n  br label %sp_done_~n\nsp_slow_~:", n, l_s, lit.sym)
+                        emit_ir2(mut out, fe, "  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %sp_tail_~n, ptr align 1 ~1, i64 ~0, i1 false)\n  store i64 %sp_sum_~n, ptr %sp_ng_~n, align ~w\n  br label %sp_done_~n\nsp_slow_~:", n, l_s, lit.sym)
                         let fwd = find_forwarded_str_len(c, m, fe, place, n)
                         fe.frame.str_push_len = fwd
                         emit_str_push_slow(mut out, mut fe, n, StrPushSlowOperands { p: p, sym: slow, src_ptr: lit.sym, src_len: l_s }, fwd is Option.Some)
@@ -603,7 +606,7 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
                         // Both the zero header and the inline UTF-8 packer's empty tag own no block.
                         // A reserved empty string has positive capacity and must keep its block.
                         let empty_tag = (SSO_TAG_BASE << SSO_TAG_SHIFT).to_i64()
-                        emit_ir2(mut out, fe, "  %sp_dc_~n = or i64 %sp_n_~n, %sp_c_~n\n  %sp_zero_~n = icmp eq i64 %sp_dc_~n, 0\n  %sp_inline_~n = icmp eq i64 %sp_c_~n, ${empty_tag}\n  %sp_dz_~n = or i1 %sp_zero_~n, %sp_inline_~n\n  br i1 %sp_dz_~n, label %sp_emp_~n, label %sp_app_~n\nsp_emp_~:  %sp_sv_~n = load ~s, ptr %areg_~1, align 8\n  %sp_sc_~n = extractvalue ~s %sp_sv_~n, $ci\n  %sp_sso_~n = icmp slt i64 %sp_sc_~n, ${sso_ceil_word()}\n  %sp_iz_~n = icmp sge i64 %sp_sc_~n, 0\n  %sp_mv_~n = or i1 %sp_sso_~n, %sp_iz_~n\n  br i1 %sp_mv_~n, label %sp_eset_~n, label %sp_app_~n~E\nsp_eset_~:  store ~s %sp_sv_~n, ptr ~0, align 8\n  br label %sp_keep_~n\nsp_app_~:", n, p, src_s)
+                        emit_ir2(mut out, fe, "  %sp_dc_~n = or i64 %sp_n_~n, %sp_c_~n\n  %sp_zero_~n = icmp eq i64 %sp_dc_~n, 0\n  %sp_inline_~n = icmp eq i64 %sp_c_~n, ${empty_tag}\n  %sp_dz_~n = or i1 %sp_zero_~n, %sp_inline_~n\n  br i1 %sp_dz_~n, label %sp_emp_~n, label %sp_app_~n\nsp_emp_~:  %sp_sv_~n = load ~s, ptr %areg_~1, align ~w\n  %sp_sc_~n = extractvalue ~s %sp_sv_~n, $ci\n  %sp_sso_~n = icmp slt i64 %sp_sc_~n, ${sso_ceil_word()}\n  %sp_iz_~n = icmp sge i64 %sp_sc_~n, 0\n  %sp_mv_~n = or i1 %sp_sso_~n, %sp_iz_~n\n  br i1 %sp_mv_~n, label %sp_eset_~n, label %sp_app_~n~E\nsp_eset_~:  store ~s %sp_sv_~n, ptr ~0, align ~w\n  br label %sp_keep_~n\nsp_app_~:", n, p, src_s)
                         let s = rt_str_parts(mut out, mut fe, src)
                         emit_str_push_chk_head(mut out, fe, n, p, s.len)
                         emit_str_push_tail(mut out, mut fe, n, p, push, s, stack_handle)
@@ -625,7 +628,7 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
             let site = rt_site(mut out, mut fe)
             let sym = rt_symbol_in(m, memo, "std.rt.str_char")?
             let n = fresh_tmp(mut fe)
-            emit_ir4(mut out, fe, "  %str_result_~n = call fastcc ~s ~0(i32 ~1, i64 ~2)\n  store ~s %str_result_~n, ptr %areg_~3, align 8\n", n, sym, reg_ssa(fe, src), site, ir_id("", dst.to_u64()))
+            emit_ir4(mut out, fe, "  %str_result_~n = call fastcc ~s ~0(i32 ~1, i64 ~2)\n  store ~s %str_result_~n, ptr %areg_~3, align ~w\n", n, sym, reg_ssa(fe, src), site, ir_id("", dst.to_u64()))
         }
         BirOp.StrFromUtf8Unchecked { dst, src } => {
             let n = fresh_tmp(mut fe)
@@ -638,25 +641,25 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
             let want = reg_ssa(fe, len)
             let src_s = ir_id("", src.to_u64())
             let dst_s = ir_id("", dst.to_u64())
-            emit_ir1(mut out, fe, "  %bis_~n = load ~h, ptr %areg_~0, align 8\n", n, src_s)
+            emit_ir1(mut out, fe, "  %bis_~n = load ~h, ptr %areg_~0, align ~w\n", n, src_s)
             if !(bounds is Bounds.Proved) {
                 emit_ir1(mut out, fe, "  %bisl_~n = extractvalue ~h %bis_~n, 1\n  %bisoob_~n = icmp ugt i64 ~0, %bisl_~n\n  br i1 %bisoob_~n, label %bistrap_~n, label %bisok_~n~T\nbistrap_~:", n, want)
                 rt_bounds_trap(mut out, mut fe)
                 emit_ir0(mut out, fe, "bisok_~:", n)
             }
-            if fe.ptr_width is PtrWidth.B32 {
-                emit_ir1(mut out, fe, "  %bisp_~n = extractvalue ~h %bis_~n, 0\n  %bisc_~n = extractvalue ~h %bis_~n, 2\n  %bis0_~n = insertvalue ~s poison, ptr %bisp_~n, 0\n  %bis0b_~n = insertvalue ~s %bis0_~n, i32 0, 1\n  %bis1_~n = insertvalue ~s %bis0b_~n, i64 ~0, 2\n  %bisv_~n = insertvalue ~s %bis1_~n, i64 %bisc_~n, 3\n", n, want)
-            } else {
-                emit_ir1(mut out, fe, "  %bisv_~n = insertvalue ~h %bis_~n, i64 ~0, 1\n", n, want)
+            match fe.ptr_width {
+                PtrWidth.B16 => emit_ir1(mut out, fe, "  %bisp_~n = extractvalue ~h %bis_~n, 0\n  %bisc_~n = extractvalue ~h %bis_~n, 2\n  %bis0_~n = insertvalue ~s poison, ptr %bisp_~n, 0\n  %bis0a_~n = insertvalue ~s %bis0_~n, i16 0, 1\n  %bis0b_~n = insertvalue ~s %bis0a_~n, i32 0, 2\n  %bis1_~n = insertvalue ~s %bis0b_~n, i64 ~0, 3\n  %bisv_~n = insertvalue ~s %bis1_~n, i64 %bisc_~n, 4\n", n, want)
+                PtrWidth.B32 => emit_ir1(mut out, fe, "  %bisp_~n = extractvalue ~h %bis_~n, 0\n  %bisc_~n = extractvalue ~h %bis_~n, 2\n  %bis0_~n = insertvalue ~s poison, ptr %bisp_~n, 0\n  %bis0b_~n = insertvalue ~s %bis0_~n, i32 0, 1\n  %bis1_~n = insertvalue ~s %bis0b_~n, i64 ~0, 2\n  %bisv_~n = insertvalue ~s %bis1_~n, i64 %bisc_~n, 3\n", n, want)
+                PtrWidth.B64 => emit_ir1(mut out, fe, "  %bisv_~n = insertvalue ~h %bis_~n, i64 ~0, 1\n", n, want)
             }
             let bty = body_reg_ty(c, src)
             if moving(fe, c, m, mut memo.abi, src) {
                 emit_ir1(mut out, fe, "  %bisz_~n = icmp eq i64 ~0, 0\n  br i1 %bisz_~n, label %bisemp_~n, label %bisput_~n\nbisemp_~:", n, want)
                 glue_drop(mut out, mut fe, c, m, mut memo, bty, ir_id("%areg_", src.to_u64()))?
-                emit_ir1(mut out, fe, "  store ~s zeroinitializer, ptr %areg_~0, align 8\n  br label %bisdone_~n\nbisput_~:  store ~s %bisv_~n, ptr %areg_~0, align 8\n  br label %bisdone_~n\nbisdone_~:", n, dst_s)
+                emit_ir1(mut out, fe, "  store ~s zeroinitializer, ptr %areg_~0, align ~w\n  br label %bisdone_~n\nbisput_~:  store ~s %bisv_~n, ptr %areg_~0, align ~w\n  br label %bisdone_~n\nbisdone_~:", n, dst_s)
                 mark_move(mut out, mut fe, c, m, mut memo, src)
             } else {
-                emit_ir1(mut out, fe, "  store ~s %bisv_~n, ptr %areg_~0, align 8\n", n, dst_s)
+                emit_ir1(mut out, fe, "  store ~s %bisv_~n, ptr %areg_~0, align ~w\n", n, dst_s)
                 glue_retain(mut out, mut fe, c, m, mut memo, bty, ir_id("%areg_", dst.to_u64()))?
             }
         }
@@ -723,7 +726,7 @@ pub fn push_rt_view(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
                 let bytes: str = if elem_layout.size == 1u64 {
                     len.clone()
                 } else {
-                    let max_bytes: u64 = if target_ptr_width(c.target) is PtrWidth.B32 { 2147483647u64 } else { 0x7fff_ffff_ffff_ffffu64 }
+                    let max_bytes: u64 = max_type_bytes(target_ptr_width(c.target))
                     let max_len: u64 = max_bytes / elem_layout.size
                     emit_ir3(mut out, fe, "  %vzov_~n = icmp ugt i64 ~0, ~1\n  br i1 %vzov_~n, label %vztrap_~n, label %vzok_~n~T\nvztrap_~:  call void @llvm.trap()\n  unreachable\nvzok_~:  %vznb_~n = mul nuw nsw i64 ~0, ~2\n", n, len, ir_id("", max_len), ir_id("", elem_layout.size))
                     ir_id("%vznb_", n)
@@ -767,15 +770,15 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
         BirOp.PerfCounter { dst, counter } => match counter {
             PerfCounter.HeapAllocs => {
                 let ha = tls_local(mut out, mut fe, "__blood_heap_allocs")
-                emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), ha)
+                emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align ~w\n", 0, reg_ssa(fe, dst), ha)
             }
             PerfCounter.HeapBytes => {
                 let hb = tls_local(mut out, mut fe, "__blood_heap_bytes")
-                emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), hb)
+                emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align ~w\n", 0, reg_ssa(fe, dst), hb)
             }
             PerfCounter.BufferCopies => {
                 let bc = tls_local(mut out, mut fe, "__blood_buffer_copies")
-                emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), bc)
+                emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align ~w\n", 0, reg_ssa(fe, dst), bc)
             }
             PerfCounter.Steps => {
                 // Native builds have no monotonic step counter (`@__blood_steps_left` only counts down under `@budget(max_steps)`).
@@ -785,7 +788,7 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
         }
         BirOp.ArenaSave { dst } => {
             let wm = tls_local(mut out, mut fe, "__blood_arena_wm")
-            emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align 8\n", 0, reg_ssa(fe, dst), wm)
+            emit_ir2(mut out, fe, "  ~0 = load i64, ptr ~1, align ~w\n", 0, reg_ssa(fe, dst), wm)
         }
         BirOp.ArenaRestore { watermark } => {
             let w = reg_ssa(fe, watermark)
@@ -794,7 +797,7 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
             emit_ir1(mut out, fe, "  %ar_d_~n = load ptr, ptr ~0, align ~p\n  %ar_has_~n = icmp ne ptr %ar_d_~n, null\n  br i1 %ar_has_~n, label %ar_run_~n, label %ar_wm_~n~T\nar_run_~:", n, drops)
             emit_ir1(mut out, fe, "  call void @__blood_arena_restore(i64 ~0)\n  br label %ar_done_~n\nar_wm_~:", n, w)
             let wm = tls_local(mut out, mut fe, "__blood_arena_wm")
-            emit_ir2(mut out, fe, "  store i64 ~0, ptr ~1, align 8\n  br label %ar_done_~n\nar_done_~:", n, w, wm)
+            emit_ir2(mut out, fe, "  store i64 ~0, ptr ~1, align ~w\n  br label %ar_done_~n\nar_done_~:", n, w, wm)
         }
         BirOp.ArenaEmptySlice { dst } => {
             let n = fresh_tmp(mut fe)
@@ -807,7 +810,7 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
             emit_ir2(mut out, fe, "  %awsz_~n = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 ~0, i64 ~1)\n  %aw_mov_~n = extractvalue { i64, i1 } %awsz_~n, 1\n  %aw_cap_~n = icmp uge i64 ~0, ${CAP_LIMIT}\n  %aw_ov1_~n = or i1 %aw_mov_~n, %aw_cap_~n\n  %aw_b_~n = extractvalue { i64, i1 } %awsz_~n, 0\n", a, l, ir_id("", sa.size))
             let n = fresh_tmp(mut fe)
             let wm = tls_local(mut out, mut fe, "__blood_arena_wm")
-            emit_ir1(mut out, fe, "  %aw0_~n = load i64, ptr ~0, align 8\n", n, wm)
+            emit_ir1(mut out, fe, "  %aw0_~n = load i64, ptr ~0, align ~w\n", n, wm)
             // Zero-sized elements hold no owned buffers; skip drop-node and fill work for types like `[str; 0]`.
             let owned = sa.size != 0 && owns_buf(m, elem_ty, mut memo.abi)
             let site: str = if owned { emitter_alloc_site(mut fe) } else { emitter_site(mut fe, pos_origin(fe)) }
@@ -816,7 +819,7 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
             emit_ir1(mut out, fe, "  %awsite_~n = ptrtoint ptr ~0 to i64\n", b, site)
             let awsite = ir_id("%awsite_", b)
             let start: str = if owned {
-                emit_ir3(mut out, fe, "  %aw_ndi_~n = call fastcc i64 ~0(i64 %aw0_~n, i64 40, i64 8, i1 false, i64 ~1)\n  %aw_nd_~n = inttoptr i64 %aw_ndi_~n to ptr\n  %aw_at_~n = load i64, ptr ~2, align 8\n", n, sym, awsite, wm)
+                emit_ir3(mut out, fe, "  %aw_ndi_~n = call fastcc i64 ~0(i64 %aw0_~n, i64 40, i64 8, i1 false, i64 ~1)\n  %aw_nd_~n = inttoptr i64 %aw_ndi_~n to ptr\n  %aw_at_~n = load i64, ptr ~2, align ~w\n", n, sym, awsite, wm)
                 ir_id("%aw_at_", n)
             } else { ir_id("%aw0_", n) }
             let align = if sa.align < 8 { 8 } else { sa.align }
@@ -850,7 +853,7 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                 let n = fresh_tmp(mut fe)
                 let p = ir_id("%qd_", n)
                 emit_ir3(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, i64 0, i32 0\n", 0, p, lty, ir_id("%areg_", dst.to_u64()))
-                emit_ir2(mut out, fe, "  store i64 ~0, ptr ~1, align 8\n", 0, ir_id("", id), p)
+                emit_ir2(mut out, fe, "  store i64 ~0, ptr ~1, align ~w\n", 0, ir_id("", id), p)
             }
         }
         BirOp.MonotonicNs { dst } => {
@@ -880,7 +883,7 @@ pub fn push_region_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                 if !one_i64 { fail BodyGap { reason: "wall_ns result is not one i64" } }
                 let p = ir_id("%wallp_", n)
                 emit_ir3(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, i64 0, i32 0\n", 0, p, lty, ir_id("%areg_", dst.to_u64()))
-                emit_ir1(mut out, fe, "  store i64 %wall_~n, ptr ~0, align 8\n", n, p)
+                emit_ir1(mut out, fe, "  store i64 %wall_~n, ptr ~0, align ~w\n", n, p)
             }
         }
         _ => fail BodyGap { reason: "unported instruction" }

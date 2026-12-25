@@ -39,7 +39,7 @@ pub fn collect_op_decls_isa(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotp
             _ => ()
         }
         .LaneBinary { ty, op: bin, .. } => push_lane_decls(m, ty, bin, mut set)
-        .LaneOp { ty, kind, .. } => push_lane_op_decls(m, isa, dotprod, ty, kind, mut set)
+        .LaneOp { ty, kind, .. } => push_lane_op_decls(m, target, isa, dotprod, ty, kind, mut set)
         .CryptoSha256Blocks { .. } => push_sha256_decls(target, isa, attrs, mut set)
         .Crc32Ieee { .. } => push_crc32_ieee_decls(target, isa, attrs, mut set)
         .CryptoAesCtrXor { .. } => push_aes_gcm_decls(target, isa, attrs, .AesCtr, mut set)
@@ -49,7 +49,7 @@ pub fn collect_op_decls_isa(m: BirModule, target: LlvmTarget, isa: SimdIsa, dotp
         .RtSliceFromParts { .. } | .RtBufFromParts { .. } | .RtStrFromParts { .. } => set.push(c_decl("llvm.trap", DECL_TRAP))
         // Narrowing a C pointer field can trap in a constructor or a projected store.
         .RtMemcmp { .. } | .MakeStruct { .. } | .StorePlace { .. } =>
-            if target_ptr_width(target) is PtrWidth.B32 { set.push(c_decl("llvm.trap", DECL_TRAP)) }
+            if !(target_ptr_width(target) is PtrWidth.B64) { set.push(c_decl("llvm.trap", DECL_TRAP)) }
         .TestCheck { .. } => if target_is_windows(target) { push_c_decls_for(mut set, ["snprintf"], target_ptr_width(target)) }
         .MakeStackFn { captures, .. } => if captures.len() > 0 { set.push(c_decl("llvm.trap", DECL_TRAP)) }
         .CarryArith { scalar, op: cop, .. } => {
@@ -192,7 +192,7 @@ pub fn collect_ccall_decls(m: BirModule, mut memo: EmitMemo, target: LlvmTarget,
         RtCSig { sym, ret: "void", params: "", attrs: "" }
     } else {
         let raw_ext = extern_c_sig(m, mut memo, target, sig)?
-        if pw is PtrWidth.B32 && c_b32_needs_trap(raw_ext.params, sig.symbol) { set.push(c_decl("llvm.trap", DECL_TRAP)) }
+        if !(pw is PtrWidth.B64) && c_b32_needs_trap(raw_ext.params, sig.symbol) { set.push(c_decl("llvm.trap", DECL_TRAP)) }
         let ext = c_b32_abi(raw_ext, sig, pw)
         match runtime_c_sig_for(ext.sym, pw) {
             Option.Some(rt) if c_sig_compatible(rt, ext) => rt
@@ -389,7 +389,9 @@ pub fn c_b32_ret_word(nw: CB32Narrow, sig: CSignature) -> Option<CB32Word> {
 /// narrowed result become their C word, `ptr` or `i32` (attributes kept); on any other target, `ext`
 /// itself.
 priv fn c_b32_abi(move ext: RtCSig, sig: CSignature, pw: PtrWidth) -> RtCSig {
-    if !(pw is PtrWidth.B32) { return ext }
+    if pw is PtrWidth.B64 { return ext }
+    let szt = ptr_idx_ty(pw)
+    let cint = if pw is PtrWidth.B16 { "i16" } else { "i32" }
     let RtCSig { sym, ret: ext_ret, params: ext_params, attrs } = move ext
     let ps = c_sig_param_spans(ext_params)
     let Option.Some(nw) = c_b32_narrow(sig.symbol, ps.len()) else {
@@ -401,7 +403,7 @@ priv fn c_b32_abi(move ext: RtCSig, sig: CSignature, pw: PtrWidth) -> RtCSig {
         let (lo, hi) = ps[i]
         if ext_params[lo..hi] == "i64" && c_b32_arg(nw, i) is .Some(arg) {
             params_buf.push(ext_params[at..lo])
-            params_buf.push(if arg is CB32Arg.Ptr { "ptr" } else { "i32" })
+            params_buf.push(match arg { CB32Arg.Ptr => "ptr", CB32Arg.Trunc => cint, CB32Arg.Size | CB32Arg.Saturate => szt })
             at = hi
         }
     }
@@ -415,7 +417,7 @@ priv fn c_b32_abi(move ext: RtCSig, sig: CSignature, pw: PtrWidth) -> RtCSig {
     let ret: str = if c_b32_ret_word(nw, sig) is .Some(word) && ext_ret[r_lo..r_hi] == "i64" {
         let r: str = ""
         r.push(ext_ret[0..r_lo])
-        r.push(if word is CB32Word.Ptr { "ptr" } else { "i32" })
+        r.push(if word is CB32Word.Ptr { "ptr" } else { szt })
         r.push(ext_ret[r_hi..ext_ret.len()])
         r
     } else { ext_ret }

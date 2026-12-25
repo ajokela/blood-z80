@@ -1,6 +1,12 @@
 namespace compiler;
 
-pub fn c_slice_size_ty(a: CAbi) -> str { if c_abi_ptr(a) is PtrWidth.B32 { "i32" } else { "i64" } }
+pub fn c_slice_size_ty(a: CAbi) -> str {
+    match c_abi_ptr(a) {
+        .B16 => "i16"
+        .B32 => "i32"
+        .B64 => "i64"
+    }
+}
 
 /// A record's one C classification. `ty` is the type it passes as, `ret` the type it returns
 /// as (a word result is exactly its bytes, `i32` for 4), `arg` the attributed argument type,
@@ -59,6 +65,7 @@ pub fn c_aggregate_abi_with(m: BirModule, mut memo: EmitMemo, abi: CAbi, def: u3
         CAbi.SysV64 => sysv_agg(m, mut memo.abi, def, tname, l)
         CAbi.Win64 => win64_agg(l)
         CAbi.Wasm32 => wasm32_agg(m, mut memo.abi, def, tname, l, is_struct)
+        CAbi.Z80 => if l.size == 0 { zero_sized_agg(l) } else { byval_agg(tname, l, 1) }
     }
 }
 
@@ -347,19 +354,23 @@ priv fn c_agg_fit(a: CAgg) -> u64 {
 /// nullable or not, stages the word C writes so a failed call leaves the caller's live place alone.
 pub fn c_allocas(mut out: str, fe: FnEmitter, mut slots: CallSlots, c: FnCtx, m: BirModule, mut memo: EmitMemo, sig: CSignature) fails { BodyGap } {
     let sa = c_sig_abi(m, mut memo, c.target, sig)?
-    let pal = ptr_bytes(memo.abi.ptr)
+    let pal = ptr_align(memo.abi.ptr)
     match sig.ret { CRet.StructVal { def } => c_agg_scratch(mut out, fe,mut slots,c,m,mut memo,def,true)?, _ => () }
     if objc_super_sel_of(sig) is Option.Some { c_scratch(mut out, fe, mut slots, "{ ptr, ptr }", pal) }
     for i in 0..sig.params.len() {
         match sig.params[i] {
             CParam.StructVal { def } => c_agg_scratch_of(mut out, fe,mut slots,m,mut memo,def,c_param_agg(sa, i)?,false)?
-            CParam.ScalarPtr { scalar, nullable: _ } => c_scratch(mut out, fe,mut slots,llvm_scalar(scalar),scalar_layout(scalar).align)
+            CParam.ScalarPtr { scalar, nullable: _ } => c_scratch(mut out, fe,mut slots,llvm_scalar(scalar),scalar_layout_for(scalar, memo.abi.ptr).align)
             CParam.TargetIntPtr { kind, signed } => {
                 let scalar = c_target_int_scalar(c.target, kind, signed)
-                c_scratch(mut out, fe, mut slots, llvm_scalar(scalar), scalar_layout(scalar).align)
+                c_scratch(mut out, fe, mut slots, llvm_scalar(scalar), scalar_layout_for(scalar, memo.abi.ptr).align)
             }
-            CParam.HandlePtr { .. } => if memo.abi.ptr is PtrWidth.B32 { c_scratch(mut out, fe, mut slots, "ptr", 4) } else { c_scratch(mut out, fe, mut slots, "i64", 8) }
-            CParam.CStr => c_scratch(mut out, fe,mut slots,"[256 x i8]",8)
+            CParam.HandlePtr { .. } => match memo.abi.ptr {
+                .B16 => c_scratch(mut out, fe, mut slots, "ptr", 1)
+                .B32 => c_scratch(mut out, fe, mut slots, "ptr", 4)
+                .B64 => c_scratch(mut out, fe, mut slots, "i64", 8)
+            }
+            CParam.CStr => c_scratch(mut out, fe, mut slots, "[256 x i8]", if memo.abi.ptr is PtrWidth.B16 { 1 } else { 8 })
             CParam.Callback { index } => {
                 let cb = sig.callbacks[index.to_u64()]
                 match cb.target {

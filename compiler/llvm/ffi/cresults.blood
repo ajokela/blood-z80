@@ -279,8 +279,9 @@ pub fn c_cstr_result(mut out: str, mut fe: FnEmitter, m: BirModule, mut memo: Em
         .None => push_niche_unit(mut out, fe, layout, layout.total.size, encoded_unit(layout, 0) ?? fail BodyGap { reason: "a nullable C string result needs None as variant 0" }, dptr)?
         .Some(value) => c_zero_enum(mut out, fe, value.layout, dptr)
     }
-    if fe.ptr_width is PtrWidth.B32 {
-        emit_ir1(mut out, fe, "  %ocnull_~n = icmp eq ptr ~0, null\n  br i1 %ocnull_~n, label %ocdone_~n, label %ocsome_~n\nocsome_~:  %oclen32_~n = call i32 @strlen(ptr nonnull ~0)\n  %oclen_~n = zext i32 %oclen32_~n to i64\n", n, cptr)
+    if !(fe.ptr_width is PtrWidth.B64) {
+        let szt = ptr_idx_ty(fe.ptr_width)
+        emit_ir1(mut out, fe, "  %ocnull_~n = icmp eq ptr ~0, null\n  br i1 %ocnull_~n, label %ocdone_~n, label %ocsome_~n\nocsome_~:  %oclen32_~n = call ${szt} @strlen(ptr nonnull ~0)\n  %oclen_~n = zext ${szt} %oclen32_~n to i64\n", n, cptr)
     } else {
         emit_ir1(mut out, fe, "  %ocnull_~n = icmp eq ptr ~0, null\n  br i1 %ocnull_~n, label %ocdone_~n, label %ocsome_~n\nocsome_~:  %oclen_~n = call i64 @strlen(ptr nonnull ~0)\n", n, cptr)
     }
@@ -308,7 +309,7 @@ pub fn c_cstr_result(mut out: str, mut fe: FnEmitter, m: BirModule, mut memo: Em
     let sty: str = str_handle_ty(fe.ptr_width);
     emit_ir3(mut out, fe, "  %str_result_~0 = call fastcc ~1 ~2", 0, "${r}", sty, copy)
     emit_ir2(mut out, fe, "(i64 ~0, i64 %oclen_~n, i64 ~1)\n", n, cp, site)
-    emit_ir2(mut out, fe, "  store ~0 %str_result_~n, ptr ~1, align 8\n", r, sty, dest)
+    emit_ir2(mut out, fe, "  store ~0 %str_result_~n, ptr ~1, align ~w\n", r, sty, dest)
     emit_ir0(mut out, fe, "  br label %ocdone_~n\nocdone_~:", n)
 }
 

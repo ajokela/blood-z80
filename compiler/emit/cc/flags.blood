@@ -160,6 +160,7 @@ priv fn cc_flag_is_target_bound(f: str) -> bool {
         || f == "-darwin-target-variant" || f == "-darwin-target-variant-triple"
         || f.starts_with("-Xarch_")
         || f == "-fPIC"
+        || f == "-fno-vectorize" || f == "-fno-slp-vectorize"
 }
 
 /// The flags `p`'s OS and object format require of every `.ll` and C compile, in argv order:
@@ -228,6 +229,10 @@ priv fn emit_cc_flags_for_resolved(purpose: blood.drive_core.EmitPurpose, target
         Option.Some { value: pt } => pt.is_wasm()
         Option.None => false
     }
+    let z80 = match cc_parsed_target(target) {
+        Option.Some { value: pt } => pt.is_z80()
+        Option.None => false
+    }
     let apple = match cc_target_resolved(target) {
         Option.Some { value: pt } => blood.drive_core.link_apple_os(pt) is Option.Some
         Option.None => false
@@ -250,10 +255,15 @@ priv fn emit_cc_flags_for_resolved(purpose: blood.drive_core.EmitPurpose, target
             if !out.contains(wf) { out.push(wf.clone()) }
         }
     }
+    if z80 {
+        for zf in ["-fno-vectorize", "-fno-slp-vectorize"] {
+            if !out.contains(zf) { out.push(zf.clone()) }
+        }
+    }
     for f in EMIT_CC_BASE_FLAGS {
         // Apple ld does not consume __DATA,__llvm_addrsig (only ELF ld.lld uses --icf=safe)
-        // and warns on its align-1 atoms; omit -faddrsig on Mach-O targets alongside wasm.
-        if (wasm || apple) && f == "-faddrsig" { continue }
+        // and warns on its align-1 atoms; omit -faddrsig on Mach-O, wasm, and bare-metal Z80.
+        if (wasm || apple || z80) && f == "-faddrsig" { continue }
         out.push(f.clone())
     }
     out
@@ -272,6 +282,7 @@ priv fn cc_cpu_override() -> str {
 pub fn cc_lto_mode_for(cc_path: str, target: str, requested: blood.drive_core.LtoMode, elf_lld: blood.drive_core.LinkLld) -> blood.drive_core.LtoMode {
     if requested is blood.drive_core.LtoMode.Off || !blood.drive_core.link_cc_is_clang(cc_path) { return blood.drive_core.LtoMode.Off }
     let Option.Some { value: pt } = cc_target_resolved(target) else { return blood.drive_core.LtoMode.Off }
+    if pt.is_z80() { return blood.drive_core.LtoMode.Off }
     match pt.obj_format() {
         .Wasm | .MachO | .Coff => requested
         .Elf => if elf_lld is .Absent { .Off } else { requested }
@@ -339,7 +350,7 @@ priv const CC_PGO_USE_FLAGS: [str; 5] = [
 pub fn cc_pgo_mode_for(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, kind: blood.drive_core.LinkKind, requested: blood.drive_core.PgoMode) -> blood.drive_core.PgoMode {
     if !(purpose is blood.drive_core.EmitPurpose.Release) || !blood.drive_core.link_is_image(kind) { return blood.drive_core.PgoMode.Off }
     let Option.Some { value: pt } = cc_target_resolved(target) else { return blood.drive_core.PgoMode.Off }
-    if pt.is_wasm() || !blood.drive_core.link_cc_is_clang(cc_path) { return blood.drive_core.PgoMode.Off }
+    if pt.is_wasm() || pt.is_z80() || !blood.drive_core.link_cc_is_clang(cc_path) { return blood.drive_core.PgoMode.Off }
     requested.clone()
 }
 

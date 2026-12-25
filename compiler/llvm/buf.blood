@@ -16,7 +16,7 @@ pub fn buf_cow_at(mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo,
 /// inline LLVM could move an element store past the handle load that reads the reused address.
 pub fn buf_handle_load(mut out: str, fe: FnEmitter, tag: str, p: str) -> (str, str, str) {
     let ty = handle_ty()
-    inst_ir3(mut out, fe, "  %~0_hv = load ~1, ptr ~2, align 8", tag, ty, p)
+    inst_ir3(mut out, fe, "  %~0_hv = load ~1, ptr ~2, align ~w", tag, ty, p)
     inst_ir2(mut out, fe, "  %~0_h = extractvalue ~1 %~0_hv, 0", tag, ty)
     inst_ir2(mut out, fe, "  %~0_l = extractvalue ~1 %~0_hv, 1", tag, ty)
     inst_ir2(mut out, fe, "  %~0_c = extractvalue ~1 %~0_hv, 2", tag, ty)
@@ -57,17 +57,18 @@ priv fn buf_len_range_md(fe: FnEmitter, m: BirModule, place: BirPlace, ty: u32) 
     if root >= fe.states.len() || !(fe.states[root] is SlotState.Init) { return "" }
     if place_has_union_field(place) || place_targets_union_slice(fe, place) { return "" }
     if ty.to_u64() >= m.types.len() || !(m.types[ty.to_u64()] is BirTypeNode.Buf) { return "" }
-    ", !range !{i64 0, i64 ${CAP_LIMIT}}"
+    let lim = if fe.ptr_width is PtrWidth.B16 { 65536u64 } else { CAP_LIMIT }
+    ", !range !{i64 0, i64 ${lim}}"
 }
 
 priv fn buf_handle_load_ranged(mut out: str, fe: FnEmitter, tag: str, p: str, range_md: str, need_cap: bool) -> (str, str, str) {
     let ty = handle_ty()
-    inst_ir2(mut out, fe, "  %~0_h = load ptr, ptr ~1, align 8", tag, p)
+    inst_ir2(mut out, fe, "  %~0_h = load ptr, ptr ~1, align ~p", tag, p)
     inst_ir3(mut out, fe, "  %~0_lp = getelementptr inbounds ~1, ptr ~2, i64 0, i32 1", tag, ty, p)
-    inst_ir2(mut out, fe, "  %~0_l = load i64, ptr %~0_lp, align 8~1", tag, range_md)
+    inst_ir2(mut out, fe, "  %~0_l = load i64, ptr %~0_lp, align ~w~1", tag, range_md)
     let cap: str = if need_cap {
         inst_ir3(mut out, fe, "  %~0_cp = getelementptr inbounds ~1, ptr ~2, i64 0, i32 2", tag, ty, p)
-        inst_ir1(mut out, fe, "  %~0_c = load i64, ptr %~0_cp, align 8", tag)
+        inst_ir1(mut out, fe, "  %~0_c = load i64, ptr %~0_cp, align ~w", tag)
         "%${tag}_c"
     } else { "" }
     ("%${tag}_h", "%${tag}_l", cap)
@@ -109,7 +110,7 @@ pub fn buf_handle_store(mut out: str, fe: FnEmitter, spec: BufHandleSpec) {
     inst_ir3(mut out, fe, "  ~0_v0 = insertvalue ~1 poison, ptr ~2, 0", spec.tag, ty, spec.ptr)
     inst_ir3(mut out, fe, "  ~0_v1 = insertvalue ~1 ~0_v0, i64 ~2, 1", spec.tag, ty, spec.len)
     inst_ir3(mut out, fe, "  ~0_v2 = insertvalue ~1 ~0_v1, i64 ~2, 2", spec.tag, ty, spec.cap)
-    inst_ir3(mut out, fe, "  store ~0 ~1_v2, ptr ~2, align 8", ty, spec.tag, spec.p)
+    inst_ir3(mut out, fe, "  store ~0 ~1_v2, ptr ~2, align ~w", ty, spec.tag, spec.p)
 }
 
 /// Borrowed IR names and allocation metadata for [[buf_cow_copy]].
@@ -122,14 +123,14 @@ priv fn buf_cow_copy(mut out: str, mut fe: FnEmitter, spec: BufCowSpec) -> str {
     let BufCowSpec { tag, p, ptr, len, cap, sym, site } = spec
     let ht = handle_ty()
     let tmp: str = "%${tag}ct";
-    c_push_entry_alloca(mut fe, tmp, ht, 8)
+    c_push_entry_alloca(mut fe, tmp, ht, if fe.ptr_width is PtrWidth.B16 { 1u64 } else { 8u64 })
     let ci_tag = "%${tag}ci"
     buf_handle_store(mut out, fe, BufHandleSpec { tag: ci_tag, p: tmp, ptr, len, cap })
     inst_ir4(mut out, fe, "  %~0cc = call ptr ~1(ptr nonnull %~0ct, i64 ~2, i64 ~2, ptr ~3)", tag, sym, len, site)
-    inst_ir3(mut out, fe, "  %~0cv = load ~1, ptr ~2, align 8", tag, ht, tmp)
+    inst_ir3(mut out, fe, "  %~0cv = load ~1, ptr ~2, align ~w", tag, ht, tmp)
     inst_ir2(mut out, fe, "  %~0cd = extractvalue ~1 %~0cv, 0", tag, ht)
     if fe.ptr_width is PtrWidth.B32 { push_ir_store(mut out, fe, "i64", "0", p, 8) }
-    inst_ir3(mut out, fe, "  store ~0 %~1cv, ptr ~2, align 8", ht, tag, p)
+    inst_ir3(mut out, fe, "  store ~0 %~1cv, ptr ~2, align ~w", ht, tag, p)
     "%${tag}cd"
 }
 
@@ -183,7 +184,7 @@ pub fn push_buf_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut 
         BirOp.BufNew { dst, elem_ty: _ } => {
             let dst_id = ir_id("", dst.to_u64())
             if fe.ptr_width is PtrWidth.B32 { inst_ir1(mut out, fe, "  store i64 0, ptr %areg_~0, align 8", dst_id) }
-            inst_ir1(mut out, fe, "  store ~h zeroinitializer, ptr %areg_~0, align 8", dst_id)
+            inst_ir1(mut out, fe, "  store ~h zeroinitializer, ptr %areg_~0, align ~w", dst_id)
         }
         BirOp.BufLen { dst, source } => match source {
             BirBufRead.Place { place } => {
@@ -194,7 +195,7 @@ pub fn push_buf_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut 
                 let ty = handle_ty()
                 let rmd = buf_len_range_md(fe, m, place, bty)
                 inst_ir3(mut out, fe, "  ~0.lp = getelementptr inbounds ~1, ptr ~2, i64 0, i32 1", d, ty, p)
-                inst_ir2(mut out, fe, "  ~0 = load i64, ptr ~0.lp, align 8~1", d, rmd)
+                inst_ir2(mut out, fe, "  ~0 = load i64, ptr ~0.lp, align ~w~1", d, rmd)
             }
             BirBufRead.Const { def, fields } => { let l = memo_const_buf_len(m, memo, def, fields)?; inst_ir2(mut out, fe, "  ~0 = add i64 0, ~1", reg_ssa(fe, dst), ir_id("", l)) }
         }
@@ -414,7 +415,7 @@ pub fn push_buf_reserve(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
     if fe.ptr_width is PtrWidth.B32 { push_ir_store(mut out, fe, "i64", "0", p, 8) }
     inst_ir2(mut out, fe, "  store ptr %bpgrh_~0, ptr ~1, align ~p", nid, p)
     inst_ir2(mut out, fe, "  %bpcg_~0 = getelementptr inbounds ~h, ptr ~1, i64 0, i32 2", nid, p)
-    inst_ir1(mut out, fe, "  store i64 %bpc_~0, ptr %bpcg_~0, align 8", nid)
+    inst_ir1(mut out, fe, "  store i64 %bpc_~0, ptr %bpcg_~0, align ~w", nid)
     inst_ir1(mut out, fe, "  br label %bp_write_~0", nid)
     push_ir_label_id(mut out, "bp_write_", n)
     inst_ir2(mut out, fe, "  %bpwh_~0 = phi ptr [ ~1, %bp_pre_~0 ], [ %bpgrh_~0, %bp_alloc_~0 ]", nid, h)
@@ -430,7 +431,7 @@ pub fn push_buf_commit(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
     finish_copy(mut out, mut fe, c, m, mut memo, elem, res.elem_ptr, CopyMode.Move)?
     let nid = ir_id("", res.tmp)
     inst_ir2(mut out, fe, "  %bpwh_~0_lp = getelementptr inbounds ~h, ptr ~1, i64 0, i32 1", nid, res.handle_ptr)
-    inst_ir2(mut out, fe, "  store i64 ~0, ptr %bpwh_~1_lp, align 8", res.want_len, nid)
+    inst_ir2(mut out, fe, "  store i64 ~0, ptr %bpwh_~1_lp, align ~w", res.want_len, nid)
 }
 
 pub fn push_buf_append(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, place: BirPlace, elem: u32, nofull: bool = false) fails { BodyGap } {
@@ -475,7 +476,7 @@ priv fn push_buf_push_within_cap(mut out: str, mut fe: FnEmitter, c: FnCtx, m: B
     }
     inst_ir2(mut out, fe, "  %bwpwant_~0 = add nuw i64 ~1, 1", nid, l)
     inst_ir2(mut out, fe, "  %bwplp_~0 = getelementptr inbounds ~h, ptr ~1, i64 0, i32 1", nid, p)
-    inst_ir2(mut out, fe, "  store i64 ~0, ptr %bwplp_~1, align 8", "%bwpwant_$n", nid)
+    inst_ir2(mut out, fe, "  store i64 ~0, ptr %bwplp_~1, align ~w", "%bwpwant_$n", nid)
     match kind {
         EnumAbiKind.Fieldless { .. } => { ok_ssa = "0" }
         EnumAbiKind.Scalar { .. } => {

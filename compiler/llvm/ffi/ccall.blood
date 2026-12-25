@@ -105,10 +105,12 @@ pub fn c_string_guards(mut out: str, mut fe: FnEmitter, s: CSite, nul_fail_lbl: 
                     }
                     CStrKind.StackOrHeap { .. } | CStrKind.StackOrArena { .. } => {
                         emit_ir1(mut out, fe, "  %csnz_~n = icmp eq i64 ~0, 0\n", id, cs.len)
-                        if fe.ptr_width is PtrWidth.B32 {
+                        if !(fe.ptr_width is PtrWidth.B64) {
+                            let szt = ptr_idx_ty(fe.ptr_width)
+                            let cint = if fe.ptr_width is PtrWidth.B16 { "i16" } else { "i32" }
                             emit_ir0(mut out, fe, "  br i1 %csnz_~n, label %csnok_~n, label %csnchk_~n\ncsnchk_~:", id)
                             emit_b32_len_trap(mut out, fe, id, "csn", "csngo_", cs.len)
-                            emit_ir3(mut out, fe, "  %csnl_~n = trunc i64 ~1 to i32\n  %csnm_~n = call ptr @memchr(ptr readonly ~0, i32 0, i32 %csnl_~n)\n  %csnhas_~n = icmp ne ptr %csnm_~n, null\n  br i1 %csnhas_~n, label %~2, label %csnok_~n\n", id, cs.ptr, cs.len, nul_fail_lbl)
+                            emit_ir3(mut out, fe, "  %csnl_~n = trunc i64 ~1 to ${szt}\n  %csnm_~n = call ptr @memchr(ptr readonly ~0, ${cint} 0, ${szt} %csnl_~n)\n  %csnhas_~n = icmp ne ptr %csnm_~n, null\n  br i1 %csnhas_~n, label %~2, label %csnok_~n\n", id, cs.ptr, cs.len, nul_fail_lbl)
                         } else {
                             emit_ir3(mut out, fe, "  br i1 %csnz_~n, label %csnok_~n, label %csnchk_~n\ncsnchk_~:  %csnm_~n = call ptr @memchr(ptr readonly ~0, i32 0, i64 ~1)\n  %csnhas_~n = icmp ne ptr %csnm_~n, null\n  br i1 %csnhas_~n, label %~2, label %csnok_~n\n", id, cs.ptr, cs.len, nul_fail_lbl)
                         }
@@ -149,8 +151,10 @@ priv fn c_string_stage(mut out: str, mut fe: FnEmitter, cs: CStringTemp, stk: st
     emit_ir1(mut out, fe, "csovg_~:  %csfit_~n = icmp ult i64 ~0, 256\n  br i1 %csfit_~n, label %csstk_~n, label %csheap_~n\ncsstk_~:  br label %cscopy_~n\ncsheap_~:  %cscap_~n = add i64 ~0, 1\n", id, len)
     match cs.kind {
         CStrKind.StackOrArena { alloc_sym, .. } => emit_ir3(mut out, fe, "  %cswm_~n = load i64, ptr ~0, align 8\n  %csa_~n = call fastcc i64 ~1(i64 %cswm_~n, i64 %cscap_~n, i64 1, i1 false, i64 ~2)\n  %cshm_~n = inttoptr i64 %csa_~n to ptr\n  br label %cscopy_~n\n", id, wm_ptr, alloc_sym, site)
-        CStrKind.StackOrHeap { .. } | CStrKind.Argv => if fe.ptr_width is PtrWidth.B32 {
-            emit_ir0(mut out, fe, "  %cshhi_~n = icmp ugt i64 %cscap_~n, 2147483647\n  %csh32_~n = trunc i64 %cscap_~n to i32\n  %cshsz_~n = select i1 %cshhi_~n, i32 -1, i32 %csh32_~n\n  %cshm_~n = call noalias ptr @malloc(i32 %cshsz_~n)\n  %cshoom_~n = icmp eq ptr %cshm_~n, null\n  br i1 %cshoom_~n, label %csoom_~n, label %cscopy_~n\ncsoom_~:", id)
+        CStrKind.StackOrHeap { .. } | CStrKind.Argv => if !(fe.ptr_width is PtrWidth.B64) {
+            let szt = ptr_idx_ty(fe.ptr_width)
+            let lim = if fe.ptr_width is PtrWidth.B16 { "32767" } else { "2147483647" }
+            emit_ir0(mut out, fe, "  %cshhi_~n = icmp ugt i64 %cscap_~n, ${lim}\n  %csh32_~n = trunc i64 %cscap_~n to ${szt}\n  %cshsz_~n = select i1 %cshhi_~n, ${szt} -1, ${szt} %csh32_~n\n  %cshm_~n = call noalias ptr @malloc(${szt} %cshsz_~n)\n  %cshoom_~n = icmp eq ptr %cshm_~n, null\n  br i1 %cshoom_~n, label %csoom_~n, label %cscopy_~n\ncsoom_~:", id)
             inst_trap(mut out, mut fe, "arena_out_of_memory")
         } else {
             emit_ir0(mut out, fe, "  %cshm_~n = call noalias ptr @malloc(i64 %cscap_~n)\n  %cshoom_~n = icmp eq ptr %cshm_~n, null\n  br i1 %cshoom_~n, label %csoom_~n, label %cscopy_~n\ncsoom_~:", id)
@@ -744,8 +748,10 @@ priv fn c_build_callee(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, mut 
     // On a 32-bit target a raw `i64` pointer, `size_t` or `int` operand and a 64-bit result take
     // their C word, by the one table the declaration narrows by too, so the `declare` and this
     // `call` agree on every type.
-    let b32: Option<CB32Narrow> = if fe.ptr_width is PtrWidth.B32 && fn_ptr.len() == 0 { c_b32_narrow(callee_sym, s.types.len()) } else { Option.None }
+    let b32: Option<CB32Narrow> = if !(fe.ptr_width is PtrWidth.B64) && fn_ptr.len() == 0 { c_b32_narrow(callee_sym, s.types.len()) } else { Option.None }
     if b32 is Option.Some(nw) {
+        let szt = ptr_idx_ty(fe.ptr_width)
+        let lim = if fe.ptr_width is PtrWidth.B16 { "32767" } else { "2147483647" }
         for i in 0..s.types.len() {
             if s.types[i] == "i64" && s.operands[i].starts_with("i64 ") {
                 if c_b32_arg(nw, i) is .Some(arg) {
@@ -758,18 +764,19 @@ priv fn c_build_callee(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, mut 
                                 "ptr"
                             }
                             CB32Arg.Trunc => {
-                                emit_ir2(mut out, fe, "  %csz_a~1_~n = trunc i64 ~0 to i32\n", call_id, raw, is)
-                                "i32"
+                                let cint = if fe.ptr_width is PtrWidth.B16 { "i16" } else { "i32" }
+                                emit_ir2(mut out, fe, "  %csz_a~1_~n = trunc i64 ~0 to ${cint}\n", call_id, raw, is)
+                                cint
                             }
                             CB32Arg.Size => {
                                 let gn = fresh_tmp(mut fe)
                                 emit_b32_len_trap(mut out, fe, gn, "csz", "csz_go_", raw)
-                                emit_ir2(mut out, fe, "  %csz_a~1_~n = trunc i64 ~0 to i32\n", call_id, raw, is)
-                                "i32"
+                                emit_ir2(mut out, fe, "  %csz_a~1_~n = trunc i64 ~0 to ${szt}\n", call_id, raw, is)
+                                szt.clone()
                             }
                             CB32Arg.Saturate => {
-                                emit_ir2(mut out, fe, "  %csz_hi~1_~n = icmp ugt i64 ~0, 2147483647\n  %csz_t~1_~n = trunc i64 ~0 to i32\n  %csz_a~1_~n = select i1 %csz_hi~1_~n, i32 -1, i32 %csz_t~1_~n\n", call_id, raw, is)
-                                "i32"
+                                emit_ir2(mut out, fe, "  %csz_hi~1_~n = icmp ugt i64 ~0, ${lim}\n  %csz_t~1_~n = trunc i64 ~0 to ${szt}\n  %csz_a~1_~n = select i1 %csz_hi~1_~n, ${szt} -1, ${szt} %csz_t~1_~n\n", call_id, raw, is)
+                                szt.clone()
                             }
                         }
                     }
@@ -822,19 +829,17 @@ priv fn c_emit_call_inst(mut out: str, mut fe: FnEmitter, mut memo: EmitMemo, ct
             let attr = c_extension_for(c.target, scalar)
             if attr.len() > 0 { attr.push(" ") }
             if spec.ret_word is Option.Some(word) {
-                // The C word comes back as an `i32` (a pointer through `ptrtoint`): `%cbraw` for a
-                // `bool` (and its errno check), else widened, `sext` for a signed `size_t` so a
-                // negative answer stays negative, `zext` for an unsigned one and for an address.
+                let szt = ptr_idx_ty(fe.ptr_width)
                 let w: str = if meta.ret_bool { "%cbraw_$call_id" } else { "%cszr_$call_id" }
                 match word {
-                    CB32Word.Size => emit_ir2(mut out, fe, "  ~0 = call i32 ~1\n", call_id, w, callee)
-                    CB32Word.Ptr => emit_ir2(mut out, fe, "  %cszp_~n = call ptr ~1\n  ~0 = ptrtoint ptr %cszp_~n to i32\n", call_id, w, callee)
+                    CB32Word.Size => emit_ir2(mut out, fe, "  ~0 = call ${szt} ~1\n", call_id, w, callee)
+                    CB32Word.Ptr => emit_ir2(mut out, fe, "  %cszp_~n = call ptr ~1\n  ~0 = ptrtoint ptr %cszp_~n to ${szt}\n", call_id, w, callee)
                 }
                 if meta.ret_bool {
-                    emit_ir2(mut out, fe, "  ~1 = icmp ne i32 ~0, 0\n", call_id, w, res)
+                    emit_ir2(mut out, fe, "  ~1 = icmp ne ${szt} ~0, 0\n", call_id, w, res)
                 } else {
                     let widen: str = if word is CB32Word.Size && is_signed_int(scalar) { "sext" } else { "zext" }
-                    emit_ir3(mut out, fe, "  ~2 = ~0 i32 ~1 to i64\n", call_id, widen, w, res)
+                    emit_ir3(mut out, fe, "  ~2 = ~0 ${szt} ~1 to i64\n", call_id, widen, w, res)
                 }
             } else if meta.ret_bool {
                 emit_ir4(mut out, fe, "  %cbraw_~n = call ~0~1 ~2\n  ~3 = icmp ne ~1 %cbraw_~n, 0\n", call_id, attr, llvm_scalar(scalar), callee, res)

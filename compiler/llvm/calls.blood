@@ -224,15 +224,25 @@ pub fn stage_str_view_slot(mut out: str, mut fe: FnEmitter, dst: str, ptr: str, 
     let sty = str_handle_ty(fe.ptr_width)
     let nid = ir_id("", n)
     inst_ir3(mut out, fe, "  %svs0_~0 = insertvalue ~1 poison, ptr ~2, 0", nid, sty, ptr)
-    if fe.ptr_width is PtrWidth.B32 {
-        inst_ir2(mut out, fe, "  %svs0b_~0 = insertvalue ~1 %svs0_~0, i32 0, 1", nid, sty)
-        inst_ir3(mut out, fe, "  %svs1_~0 = insertvalue ~1 %svs0b_~0, i64 ~2, 2", nid, sty, len)
-        inst_ir3(mut out, fe, "  %svs2_~0 = insertvalue ~1 %svs1_~0, i64 ~2, 3", nid, sty, str_cap_borrowed_word())
-    } else {
-        inst_ir3(mut out, fe, "  %svs1_~0 = insertvalue ~1 %svs0_~0, i64 ~2, 1", nid, sty, len)
-        inst_ir3(mut out, fe, "  %svs2_~0 = insertvalue ~1 %svs1_~0, i64 ~2, 2", nid, sty, str_cap_borrowed_word())
+    let al = if fe.ptr_width is PtrWidth.B16 { "1" } else { "8" }
+    match fe.ptr_width {
+        PtrWidth.B16 => {
+            inst_ir2(mut out, fe, "  %svs0a_~0 = insertvalue ~1 %svs0_~0, i16 0, 1", nid, sty)
+            inst_ir2(mut out, fe, "  %svs0b_~0 = insertvalue ~1 %svs0a_~0, i32 0, 2", nid, sty)
+            inst_ir3(mut out, fe, "  %svs1_~0 = insertvalue ~1 %svs0b_~0, i64 ~2, 3", nid, sty, len)
+            inst_ir3(mut out, fe, "  %svs2_~0 = insertvalue ~1 %svs1_~0, i64 ~2, 4", nid, sty, str_cap_borrowed_word())
+        }
+        PtrWidth.B32 => {
+            inst_ir2(mut out, fe, "  %svs0b_~0 = insertvalue ~1 %svs0_~0, i32 0, 1", nid, sty)
+            inst_ir3(mut out, fe, "  %svs1_~0 = insertvalue ~1 %svs0b_~0, i64 ~2, 2", nid, sty, len)
+            inst_ir3(mut out, fe, "  %svs2_~0 = insertvalue ~1 %svs1_~0, i64 ~2, 3", nid, sty, str_cap_borrowed_word())
+        }
+        PtrWidth.B64 => {
+            inst_ir3(mut out, fe, "  %svs1_~0 = insertvalue ~1 %svs0_~0, i64 ~2, 1", nid, sty, len)
+            inst_ir3(mut out, fe, "  %svs2_~0 = insertvalue ~1 %svs1_~0, i64 ~2, 2", nid, sty, str_cap_borrowed_word())
+        }
     }
-    inst_ir3(mut out, fe, "  store ~0 %svs2_~1, ptr ~2, align 8", sty, nid, dst)
+    inst_ir3(mut out, fe, "  store ~0 %svs2_~1, ptr ~2, align ${al}", sty, nid, dst)
 }
 
 /// Every call scratch slot of the function, in its entry block, named as the call that fills it

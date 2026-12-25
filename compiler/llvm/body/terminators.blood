@@ -320,7 +320,7 @@ priv fn llvm_zero_value(value: AbiValue) -> str {
         AbiValue.Bool => "false"
         AbiValue.Pointer => "null"
         AbiValue.Scalar { scalar } => if is_float(scalar) { "0.0" } else { "0" }
-        AbiValue.Slice | AbiValue.Function | AbiValue.Handle | AbiValue.Str32 | AbiValue.Words { .. } => "zeroinitializer"
+        AbiValue.Slice | AbiValue.Function | AbiValue.Handle | AbiValue.Str32 | AbiValue.Str16 | AbiValue.Words { .. } => "zeroinitializer"
     }
 }
 

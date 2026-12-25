@@ -76,7 +76,7 @@ priv fn frozen_align(a: u64, step: u64) -> u64 {
 }
 
 priv fn push_frozen_loop_raw(mut out: str, ptr_width: PtrWidth, pfx: str, dst: str, da: u64, src: str, sa: u64, step: u64, count: str, id: u64) {
-    let idx_ty: str = if ptr_width is PtrWidth.B32 { "i32" } else { "i64" }
+    let idx_ty: str = ptr_idx_ty(ptr_width)
     let gep_op = unsigned_gep_op(ptr_width)
     let ity = frozen_chunk_ty(step)
     let dal = frozen_align(da, step)
@@ -104,7 +104,7 @@ priv fn push_frozen_loop_raw(mut out: str, ptr_width: PtrWidth, pfx: str, dst: s
 /// `looped` flag (`FnEmitter.looped` / `Tramp.looped`) for [[loop_align]].
 pub fn push_frozen_copy_raw(mut out: str, ptr_width: PtrWidth, dst: str, da: u64, src: str, sa: u64, size: u64, id: u64) -> bool {
     if size == 0 { return false }
-    let idx_ty: str = if ptr_width is PtrWidth.B32 { "i32" } else { "i64" }
+    let idx_ty: str = ptr_idx_ty(ptr_width)
     if size <= 64 {
         let off: u64 = 0
         while off < size {
@@ -147,10 +147,17 @@ pub fn push_frozen_slice_raw(mut out: str, ptr_width: PtrWidth, dst: str, da: u6
         out.push("  %fzslm_"); out.push_u64(id); out.push(" = mul nuw i64 "); out.push(len); out.push(", "); out.push_u64(per); out.push("\n")
         ir_id("%fzslm_", id)
     }
-    let count: str = if ptr_width is PtrWidth.B32 {
-        out.push("  %fzslt_"); out.push_u64(id); out.push(" = trunc i64 "); out.push(count64); out.push(" to i32\n")
-        ir_id("%fzslt_", id)
-    } else { count64 }
+    let count: str = match ptr_width {
+        PtrWidth.B64 => count64
+        PtrWidth.B32 => {
+            out.push("  %fzslt_"); out.push_u64(id); out.push(" = trunc i64 "); out.push(count64); out.push(" to i32\n")
+            ir_id("%fzslt_", id)
+        }
+        PtrWidth.B16 => {
+            out.push("  %fzslt_"); out.push_u64(id); out.push(" = trunc i64 "); out.push(count64); out.push(" to i16\n")
+            ir_id("%fzslt_", id)
+        }
+    }
     push_frozen_loop_raw(mut out, ptr_width, "fzsl", dst, da, src, sa, step, count, id)
     true
 }
@@ -378,7 +385,7 @@ pub fn push_niche_unit(mut out: str, fe: FnEmitter, layout: EnumLayout, size: u6
     let vals: Vec<str> = Vec.new()
     for w in 0..(size / 8) { tys.push("i64"); vals.push(if w == off / 8 { "i64 $raw" } else { "i64 0" }) }
     let ty = "{ ${c_join(tys)} }"
-    inst_ir3(mut out, fe, "  store ~0 { ~1 }, ptr ~2, align 8", ty, c_join(vals), ptr)
+    inst_ir3(mut out, fe, "  store ~0 { ~1 }, ptr ~2, align ~w", ty, c_join(vals), ptr)
 }
 
 priv fn load_niche_raw(mut out: str, mut fe: FnEmitter, layout: EnumLayout, ptr: str) -> u64 {
@@ -633,10 +640,11 @@ pub fn push_str_literal(mut out: str, mut fe: FnEmitter, c: FnCtx, dst: u32, tex
     }
     let n = fresh_tmp(mut fe)
     let at = ir_id("%areg_", dst.to_u64())
-    if fe.ptr_width is PtrWidth.B32 {
-        emit_ir3(mut out, fe, "  %stsv0_~n = insertvalue ~s poison, ptr ~0, 0\n  %stsv0b_~n = insertvalue ~s %stsv0_~n, i32 0, 1\n  %stsv1_~n = insertvalue ~s %stsv0b_~n, i64 ~1, 2\n  %stsv2_~n = insertvalue ~s %stsv1_~n, i64 0, 3\n  store ~s %stsv2_~n, ptr ~2, align 8\n", n, sym, ir_id("", text.len()), at)
-    } else {
-        emit_ir3(mut out, fe, "  %stsv0_~n = insertvalue ~s poison, ptr ~0, 0\n  %stsv1_~n = insertvalue ~s %stsv0_~n, i64 ~1, 1\n  %stsv2_~n = insertvalue ~s %stsv1_~n, i64 0, 2\n  store ~s %stsv2_~n, ptr ~2, align 8\n", n, sym, ir_id("", text.len()), at)
+    let al = if fe.ptr_width is PtrWidth.B16 { "1" } else { "8" }
+    match fe.ptr_width {
+        PtrWidth.B16 => emit_ir3(mut out, fe, "  %stsv0_~n = insertvalue ~s poison, ptr ~0, 0\n  %stsv0a_~n = insertvalue ~s %stsv0_~n, i16 0, 1\n  %stsv0b_~n = insertvalue ~s %stsv0a_~n, i32 0, 2\n  %stsv1_~n = insertvalue ~s %stsv0b_~n, i64 ~1, 3\n  %stsv2_~n = insertvalue ~s %stsv1_~n, i64 0, 4\n  store ~s %stsv2_~n, ptr ~2, align ${al}\n", n, sym, ir_id("", text.len()), at)
+        PtrWidth.B32 => emit_ir3(mut out, fe, "  %stsv0_~n = insertvalue ~s poison, ptr ~0, 0\n  %stsv0b_~n = insertvalue ~s %stsv0_~n, i32 0, 1\n  %stsv1_~n = insertvalue ~s %stsv0b_~n, i64 ~1, 2\n  %stsv2_~n = insertvalue ~s %stsv1_~n, i64 0, 3\n  store ~s %stsv2_~n, ptr ~2, align ${al}\n", n, sym, ir_id("", text.len()), at)
+        PtrWidth.B64 => emit_ir3(mut out, fe, "  %stsv0_~n = insertvalue ~s poison, ptr ~0, 0\n  %stsv1_~n = insertvalue ~s %stsv0_~n, i64 ~1, 1\n  %stsv2_~n = insertvalue ~s %stsv1_~n, i64 0, 2\n  store ~s %stsv2_~n, ptr ~2, align ${al}\n", n, sym, ir_id("", text.len()), at)
     }
 }
 
@@ -883,7 +891,7 @@ pub fn push_make_stack_fn(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
             let plan = task_packet_plan(m, mut memo, f, abi, caps.len())?
             let hdrp = ir_id("%tph_", n); let payp = ir_id("%tpp_", n)
             emit_ir4(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, i64 0, i32 ~3\n", 0, hdrp, plan.wrap_ty, senv, ir_id("", plan.header_idx))
-            emit_ir2(mut out, fe, "  store i64 ~0, ptr ~1, align 8\n", 0, ir_id("", plan.pay_size), hdrp)
+            emit_ir2(mut out, fe, "  store i64 ~0, ptr ~1, align ~w\n", 0, ir_id("", plan.pay_size), hdrp)
             emit_ir4(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, i64 0, i32 ~3\n", 0, payp, plan.wrap_ty, senv, ir_id("", plan.pay_idx))
             for i in 0..caps.len() {
                 let dstp = ir_id2("%tpd_", n, i); let pty = f.params[np + i].ty; let pa = abi.params[np + i]
@@ -904,7 +912,7 @@ pub fn push_make_stack_fn(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
                         let scr = if pair_exact(sa.size, sa.align) { "" } else { let sc = ir_id2("%tps_", n, i); c_push_entry_alloca(mut fe, sc, "{ i64, i64 }", 8); sc }
                         let v = ir_id2("%tpv_", n, i)
                         load_word_pair(mut out, v, cell, sa.size, sa.align, scr)
-                        emit_ir2(mut out, fe, "  store { i64, i64 } ~0, ptr ~1, align 8\n", 0, v, dstp)
+                        emit_ir2(mut out, fe, "  store { i64, i64 } ~0, ptr ~1, align ~w\n", 0, v, dstp)
                     }
                     TaskCapKind.ByValSlice => {
                         let direct: Option<(str, str)> = match caps[i] {
@@ -920,14 +928,14 @@ pub fn push_make_stack_fn(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
                                 let s0 = ir_id2("%tps0_", n, i); let s1 = ir_id2("%tps1_", n, i)
                                 emit_ir2(mut out, fe, "  ~0 = insertvalue { ptr, i64 } poison, ptr ~1, 0\n", 0, s0, sp)
                                 emit_ir3(mut out, fe, "  ~0 = insertvalue { ptr, i64 } ~1, i64 ~2, 1\n", 0, s1, s0, sl)
-                                emit_ir2(mut out, fe, "  store { ptr, i64 } ~0, ptr ~1, align 8\n", 0, s1, dstp)
+                                emit_ir2(mut out, fe, "  store { ptr, i64 } ~0, ptr ~1, align ~w\n", 0, s1, dstp)
                             }
                             Option.None => {
                                 let cell = stack_capture_cell(mut out, mut fe, c, m, mut memo, caps[i], i, pa, pty, StackCapLifetime.RetainUntilReturn)?
                                 record_stack_fn_union_cap(mut out, mut fe, dst, i, cell, Option<(str, str)>.None)
                                 let v = ir_id2("%tpv_", n, i)
-                                emit_ir2(mut out, fe, "  ~0 = load { ptr, i64 }, ptr ~1, align 8\n", 0, v, cell)
-                                emit_ir2(mut out, fe, "  store { ptr, i64 } ~0, ptr ~1, align 8\n", 0, v, dstp)
+                                emit_ir2(mut out, fe, "  ~0 = load { ptr, i64 }, ptr ~1, align ~w\n", 0, v, cell)
+                                emit_ir2(mut out, fe, "  store { ptr, i64 } ~0, ptr ~1, align ~w\n", 0, v, dstp)
                             }
                         }
                     }
@@ -940,8 +948,8 @@ pub fn push_make_stack_fn(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModul
                     TaskCapKind.ByValStr => {
                         let cell = stack_capture_cell(mut out, mut fe, c, m, mut memo, caps[i], i, pa, pty, StackCapLifetime.RetainUntilReturn)?
                         let v = ir_id2("%tpv_", n, i)
-                        emit_ir2(mut out, fe, "  ~0 = load ~s, ptr ~1, align 8\n", 0, v, cell)
-                        emit_ir2(mut out, fe, "  store ~s ~0, ptr ~1, align 8\n", 0, v, dstp)
+                        emit_ir2(mut out, fe, "  ~0 = load ~s, ptr ~1, align ~w\n", 0, v, cell)
+                        emit_ir2(mut out, fe, "  store ~s ~0, ptr ~1, align ~w\n", 0, v, dstp)
                     }
                     TaskCapKind.ByValPlain { size, align, pkt_align } => {
                         let cell = stack_capture_cell(mut out, mut fe, c, m, mut memo, caps[i], i, pa, pty, StackCapLifetime.RetainUntilReturn)?
@@ -985,7 +993,7 @@ pub fn push_call_fn(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, dst:
             let n = fresh_tmp(mut fe)
             emit_ir1(mut e.out, fe, "  %fcv_~n = load { ptr, ptr }, ptr ~0, align ~p\n  %fct_~n = extractvalue { ptr, ptr } %fcv_~n, 0\n  %fce_~n = extractvalue { ptr, ptr } %fcv_~n, 1\n", n, ir_id("%areg_", callee.to_u64()))
             if fe.cont_call is Option.Some(ac) && ac.resume_slot_ptr.len() > 0u64 {
-                e.out.push("  store ptr %fct_"); e.out.push_u64(n); e.out.push(", ptr "); e.out.push(ac.resume_slot_ptr); e.out.push(", align 8\n")
+                e.out.push("  store ptr %fct_"); e.out.push_u64(n); e.out.push(", ptr "); e.out.push(ac.resume_slot_ptr); e.out.push(", align "); e.out.push_u64(ptr_align(fe.ptr_width)); e.out.push("\n")
             }
             let abi = for_fn_type(m, mut e.memo.abi, params, ret)
             let param_tys: Vec<u32> = [p.ty for p in params]

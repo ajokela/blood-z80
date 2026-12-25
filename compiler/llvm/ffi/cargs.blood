@@ -271,12 +271,12 @@ priv fn c_arg_scalar_place(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModu
     } else if freeze_u {
         let cval = ir_id("%cval_", n)
         let cvalf = ir_id("%cvalf_", n)
-        push_ir_load(mut out, fe, cval, lty, pptr, scalar_layout(scalar).align)
+        push_ir_load(mut out, fe, cval, lty, pptr, scalar_layout_for(scalar, memo.abi.ptr).align)
         inst_ir3(mut out, fe, "  ~0 = freeze ~1 ~2", cvalf, lty, cval)
         cvalf
     } else {
         let cval = ir_id("%cval_", n)
-        push_ir_load(mut out, fe, cval, lty, pptr, scalar_layout(scalar).align)
+        push_ir_load(mut out, fe, cval, lty, pptr, scalar_layout_for(scalar, memo.abi.ptr).align)
         cval
     }
     c_scalar_arg(mut out, mut fe, c.target, mut s, scalar, v, is_bool)
@@ -313,17 +313,20 @@ priv fn c_arg_slice(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
     let pty = place_type(c.f, place)
     check_c_layout_target_int(m, c.target, pty)?
     let l = c_push_slice_arg(mut out, mut fe, c, m, mut memo, mut s, place, pty, access, freeze_u)?
-    if c_abi_ptr(c_abi(c.target)) is PtrWidth.B32 {
+    let pw = c_abi_ptr(c_abi(c.target))
+    if !(pw is PtrWidth.B64) {
+        let szt = ptr_idx_ty(pw)
+        let max_len = if pw is PtrWidth.B16 { "65535" } else { "4294967295" }
         let n = fresh_tmp(mut fe)
         let gt = ir_id("%cslen_gt_", n)
         let trap = ir_id("cslen_trap_", n)
         let ok = ir_id("cslen_ok_", n)
-        push_ir_icmp(mut out, fe, gt, IcmpPred.Ugt, "i64", l, "4294967295")
+        push_ir_icmp(mut out, fe, gt, IcmpPred.Ugt, "i64", l, max_len)
         push_ir_cond_br(mut out, fe, gt, trap, ok)
         push_ir_label(mut out, trap); inst_trap(mut out, mut fe, "assertion_failed"); push_ir_label(mut out, ok)
-        let len32 = ir_id("%cslen32_", n)
-        inst_ir2(mut out, fe, "  ~0 = trunc i64 ~1 to i32", len32, l)
-        c_operand(mut s, "i32", "i32", len32)
+        let len_n = ir_id("%cslen32_", n)
+        inst_ir3(mut out, fe, "  ~0 = trunc i64 ~1 to ~2", len_n, l, szt)
+        c_operand(mut s, szt, szt, len_n)
     } else { c_operand(mut s, "i64", "i64", l) }
 }
 
@@ -348,13 +351,13 @@ priv fn c_arg_slice_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule,
     } else { Option<u32>.None }
     let n = c_none_at(mut out, mut fe, opt, pptr, pf.tag_read)
     let val = c_some(mut out, fe, m, mut memo.abi, n, "sp", opt, pptr, true)
-    let pal = if c_abi_ptr(c_abi(c.target)) is PtrWidth.B32 { 4u64 } else { 8u64 }
+    let pal = ptr_align(c_abi_ptr(c_abi(c.target)))
     let nid = ir_id("", n)
     push_ir_load(mut out, fe, ir_id("%spd_", n), "ptr", val, pal)
     if freeze_elem is Option.Some {
         let idx_ty = ptr_idx_ty(fe.ptr_width)
         inst_ir3(mut out, fe, "  %splp_~0 = getelementptr inbounds { ptr, i64 }, ptr ~1, ~2 0, i32 1", nid, val, idx_ty)
-        inst_ir1(mut out, fe, "  %spld_~0 = load i64, ptr %splp_~0, align 8", nid)
+        inst_ir1(mut out, fe, "  %spld_~0 = load i64, ptr %splp_~0, align ~w", nid)
     }
     let spdone = ir_id("spdone_", n)
     push_ir_br(mut out, fe, spdone)
@@ -514,7 +517,7 @@ priv fn c_arg_handle(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
 
 priv fn c_arg_handle_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, mut s: CSite, place: BirPlace, nullable: bool, pf: CPlaceFlags) fails { BodyGap } {
     let (pptr, pty): (str, u32) = walk_place(mut out, mut fe, c, m, mut memo, place, true)?
-    let is_b32 = memo.abi.ptr is PtrWidth.B32
+    let is_narrow = !(memo.abi.ptr is PtrWidth.B64)
     let stk = c_slot(mut fe)
     if nullable {
         let def = c_enum(m, pty)?
@@ -526,15 +529,15 @@ priv fn c_arg_handle_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule
         let word = c_handle_addr_ptr(mut out, fe, m, mut memo, n, inner, val)?
         let nid = ir_id("", n)
         if pf.freeze_u {
-            inst_ir2(mut out, fe, "  %hokeraw_~0 = load i64, ptr ~1, align 8", nid, word)
+            inst_ir2(mut out, fe, "  %hokeraw_~0 = load i64, ptr ~1, align ~w", nid, word)
             inst_ir1(mut out, fe, "  %hokept_~0 = freeze i64 %hokeraw_~0", nid)
         } else {
-            inst_ir2(mut out, fe, "  %hokept_~0 = load i64, ptr ~1, align 8", nid, word)
+            inst_ir2(mut out, fe, "  %hokept_~0 = load i64, ptr ~1, align ~w", nid, word)
         }
         inst_ir2(mut out, fe, "  %hokw_~0 = select i1 ~1, i64 0, i64 %hokept_~0", nid, ir_id("%oisn_", isn))
-        if is_b32 {
+        if is_narrow {
             inst_ir1(mut out, fe, "  %hokp_~0 = inttoptr i64 %hokw_~0 to ptr", nid)
-            inst_ir2(mut out, fe, "  store ptr %hokp_~0, ptr ~1, align 4", nid, stk)
+            inst_ir2(mut out, fe, "  store ptr %hokp_~0, ptr ~1, align ~p", nid, stk)
             s.outs.push(CWordOut { pptr: pptr.clone(), opt, stk: stk.clone(), word, scratch: CScratchKind.Ptr, id: n })
         } else {
             inst_ir2(mut out, fe, "  store i64 %hokw_~0, ptr ~1, align 8", nid, stk)
@@ -546,14 +549,14 @@ priv fn c_arg_handle_ptr(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule
         let word = c_handle_addr_ptr(mut out, fe, m, mut memo, n, pty, pptr)?
         let nid = ir_id("", n)
         if pf.freeze_u {
-            inst_ir2(mut out, fe, "  %hnhraw_~0 = load i64, ptr ~1, align 8", nid, word)
+            inst_ir2(mut out, fe, "  %hnhraw_~0 = load i64, ptr ~1, align ~w", nid, word)
             inst_ir1(mut out, fe, "  %hnh_~0 = freeze i64 %hnhraw_~0", nid)
         } else {
-            inst_ir2(mut out, fe, "  %hnh_~0 = load i64, ptr ~1, align 8", nid, word)
+            inst_ir2(mut out, fe, "  %hnh_~0 = load i64, ptr ~1, align ~w", nid, word)
         }
-        if is_b32 {
+        if is_narrow {
             inst_ir1(mut out, fe, "  %hnp_~0 = inttoptr i64 %hnh_~0 to ptr", nid)
-            inst_ir2(mut out, fe, "  store ptr %hnp_~0, ptr ~1, align 4", nid, stk)
+            inst_ir2(mut out, fe, "  store ptr %hnp_~0, ptr ~1, align ~p", nid, stk)
             s.null_outs.push(CNullOut { pptr: word, stk: stk.clone(), scratch: CScratchKind.Ptr, id: n })
         } else {
             inst_ir2(mut out, fe, "  store i64 %hnh_~0, ptr ~1, align 8", nid, stk)
@@ -603,6 +606,11 @@ priv fn c_check_handle_addr(
         .B32 => {
             inst_ir3(mut out, fe, "  %~0z_~1 = icmp eq i64 ~2, 0", pfx, nid, addr)
             inst_ir3(mut out, fe, "  %~0hi_~1 = icmp ugt i64 ~2, 4294967295", pfx, nid, addr)
+            inst_ir2(mut out, fe, "  %~0bad_~1 = or i1 %~0z_~1, %~0hi_~1", pfx, nid)
+        }
+        .B16 => {
+            inst_ir3(mut out, fe, "  %~0z_~1 = icmp eq i64 ~2, 0", pfx, nid, addr)
+            inst_ir3(mut out, fe, "  %~0hi_~1 = icmp ugt i64 ~2, 65535", pfx, nid, addr)
             inst_ir2(mut out, fe, "  %~0bad_~1 = or i1 %~0z_~1, %~0hi_~1", pfx, nid)
         }
     }

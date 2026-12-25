@@ -48,8 +48,10 @@ priv enum RtCTy {
     NoAliasPtr,
     PtrReadOnly,
     PtrNoCapReadOnly,
-    /// `size_t` / `ssize_t` (`i64` on B64, `i32` on B32) for symbols narrowed by `c_b32_narrow`.
+    /// `size_t` / `ssize_t` (`i64` on B64, `i32` on B32, `i16` on B16) for symbols narrowed by `c_b32_narrow`.
     Size,
+    /// C `int` (`i32` on B64/B32, `i16` on B16) for `z80_rt.a` string/memory primitives.
+    CInt,
     /// Pointer-valued slot bound as raw `u64` (`i64`) on B64 and opaque `ptr` on B32
     /// (`calloc` result, `realloc` result and first parameter; matches `c_b32_narrow`).
     AddrPtr,
@@ -83,8 +85,9 @@ priv fn rt_c_ty_str(ty: RtCTy, ptr: PtrWidth) -> str {
         RtCTy.NoAliasPtr => "noalias ptr"
         RtCTy.PtrReadOnly => "ptr readonly"
         RtCTy.PtrNoCapReadOnly => "ptr nocapture readonly"
-        RtCTy.Size => match ptr { PtrWidth.B64 => "i64", PtrWidth.B32 => "i32" }
-        RtCTy.AddrPtr => match ptr { PtrWidth.B64 => "i64", PtrWidth.B32 => "ptr" }
+        RtCTy.Size => match ptr { PtrWidth.B64 => "i64", PtrWidth.B32 => "i32", PtrWidth.B16 => "i16" }
+        RtCTy.CInt => match ptr { PtrWidth.B64 | PtrWidth.B32 => "i32", PtrWidth.B16 => "i16" }
+        RtCTy.AddrPtr => match ptr { PtrWidth.B64 => "i64", PtrWidth.B32 | PtrWidth.B16 => "ptr" }
         RtCTy.VarArgs => "..."
     }
 }
@@ -195,11 +198,11 @@ priv const C_RT_SIG_SPECS: [RtCSigSpec; 121] = [
     rt_c_attr("longjmp", RtCTy.Void, [RtCTy.Ptr, RtCTy.I32], " noreturn nounwind"),
     rt_c("madvise", RtCTy.I32, [RtCTy.I64, RtCTy.I64, RtCTy.I32]),
     rt_c("malloc", RtCTy.NoAliasPtr, [RtCTy.Size]),
-    rt_c_attr("memchr", RtCTy.Ptr, [RtCTy.PtrReadOnly, RtCTy.I32, RtCTy.Size], " nounwind readonly"),
-    rt_c_attr("memcmp", RtCTy.I32, [RtCTy.PtrNoCapReadOnly, RtCTy.PtrNoCapReadOnly, RtCTy.Size], " nounwind readonly"),
+    rt_c_attr("memchr", RtCTy.Ptr, [RtCTy.PtrReadOnly, RtCTy.CInt, RtCTy.Size], " nounwind readonly"),
+    rt_c_attr("memcmp", RtCTy.CInt, [RtCTy.PtrNoCapReadOnly, RtCTy.PtrNoCapReadOnly, RtCTy.Size], " nounwind readonly"),
     rt_c("memcpy", RtCTy.Ptr, [RtCTy.Ptr, RtCTy.PtrNoCapReadOnly, RtCTy.Size]),
     rt_c("memmove", RtCTy.Ptr, [RtCTy.Ptr, RtCTy.PtrNoCapReadOnly, RtCTy.Size]),
-    rt_c("memset", RtCTy.Ptr, [RtCTy.Ptr, RtCTy.I32, RtCTy.Size]),
+    rt_c("memset", RtCTy.Ptr, [RtCTy.Ptr, RtCTy.CInt, RtCTy.Size]),
     rt_c("mkdir", RtCTy.I32, [RtCTy.PtrNoCapReadOnly, RtCTy.I32]),
     rt_c("mmap", RtCTy.I64, [RtCTy.I64, RtCTy.I64, RtCTy.I32, RtCTy.I32, RtCTy.I32, RtCTy.I64]),
     rt_c("mprotect", RtCTy.I32, [RtCTy.I64, RtCTy.I64, RtCTy.I32]),
@@ -233,7 +236,7 @@ priv const C_RT_SIG_SPECS: [RtCSigSpec; 121] = [
     rt_c("sigaltstack", RtCTy.I32, [RtCTy.Ptr, RtCTy.Ptr]),
     rt_c("sigprocmask", RtCTy.I32, [RtCTy.I32, RtCTy.Ptr, RtCTy.Ptr]),
     rt_c("snprintf", RtCTy.I32, [RtCTy.Ptr, RtCTy.Size, RtCTy.PtrNoCapReadOnly, RtCTy.VarArgs]),
-    rt_c_attr("strcmp", RtCTy.I32, [RtCTy.PtrNoCapReadOnly, RtCTy.PtrNoCapReadOnly], " nounwind readonly"),
+    rt_c_attr("strcmp", RtCTy.CInt, [RtCTy.PtrNoCapReadOnly, RtCTy.PtrNoCapReadOnly], " nounwind readonly"),
     rt_c_attr("strlen", RtCTy.Size, [RtCTy.PtrNoCapReadOnly], " nounwind readonly"),
     rt_c("strtod", RtCTy.Double, [RtCTy.Ptr, RtCTy.Ptr]),
     rt_c("strtoll", RtCTy.I64, [RtCTy.Ptr, RtCTy.Ptr, RtCTy.I32]),
@@ -253,6 +256,9 @@ pub const C_RT_SIGS: Vec<RtCSig> = resolve_c_rt_sigs(PtrWidth.B64)
 
 /// Resolved 32-bit runtime C prototypes derived at compile time from [[C_RT_SIG_SPECS]].
 priv const C_RT_SIGS_32: Vec<RtCSig> = resolve_c_rt_sigs(PtrWidth.B32)
+
+/// Resolved 16-bit runtime C prototypes derived at compile time from [[C_RT_SIG_SPECS]].
+priv const C_RT_SIGS_16: Vec<RtCSig> = resolve_c_rt_sigs(PtrWidth.B16)
 
 @derive(Copy)
 priv enum AsciiHalf { Lo, Hi }
@@ -316,6 +322,7 @@ pub fn runtime_c_sig_for(symbol: str, ptr: PtrWidth) -> Option<RtCSig> {
     match ptr {
         PtrWidth.B64 => runtime_c_sig(symbol)
         PtrWidth.B32 => if c_rt_sig_index(symbol) is .Some(i) { .Some(C_RT_SIGS_32[i].clone()) } else { .None }
+        PtrWidth.B16 => if c_rt_sig_index(symbol) is .Some(i) { .Some(C_RT_SIGS_16[i].clone()) } else { .None }
     }
 }
 
@@ -340,6 +347,7 @@ pub fn runtime_declaration_for(symbol: str, ptr: PtrWidth) -> Option<str> {
     match ptr {
         PtrWidth.B64 => runtime_declaration(symbol)
         PtrWidth.B32 => if c_rt_sig_index(symbol) is .Some(i) { .Some(c_sig_decl(C_RT_SIGS_32[i])) } else { .None }
+        PtrWidth.B16 => if c_rt_sig_index(symbol) is .Some(i) { .Some(c_sig_decl(C_RT_SIGS_16[i])) } else { .None }
     }
 }
 
@@ -492,7 +500,7 @@ priv const STACK_PROBE_NATIVE_ATTRS: str = " \"probe-stack\"=\"inline-asm\"${STA
 ///   SP rounding on non-entry `alloca`s under `inline-asm` probing. Upstream non-Windows AArch64
 ///   inline probing requires LLVM 18+.
 pub fn unit_stack_probe_attrs(target: LlvmTarget) -> str {
-    if target_is_wasm(target) { "" }
+    if target_is_wasm(target) || target_is_z80(target) { "" }
     else if target_is_coff(target) { STACK_PROBE_WIN_ATTRS }
     else { STACK_PROBE_NATIVE_ATTRS }
 }
@@ -784,7 +792,7 @@ pub enum UnitRtKind { NamedType, RuntimeFn, ExternalGlobal }
 /// ELF `.so` with initial-exec TLS needs static TLS space the loader may not have left. COFF
 /// and Wasm stay plain `thread_local` (COFF has no initial-exec model, Wasm is single-threaded).
 pub fn rt_tls_model(mode: RtMode, target: LlvmTarget) -> str {
-    if target_is_coff(target) || target_is_wasm(target) { return "thread_local" }
+    if target_is_coff(target) || target_is_wasm(target) || target_is_z80(target) { return "thread_local" }
     match mode {
         RtMode.Program | RtMode.HostExport => "thread_local(initialexec)"
         RtMode.Library | RtMode.Shared | RtMode.Resident => "thread_local"

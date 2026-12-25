@@ -53,6 +53,8 @@ pub const WASM32_UNKNOWN: Target = Target { parsed: compiler.ParsedTarget { targ
 pub const WASM32_WASI: Target = Target { parsed: compiler.ParsedTarget { target: compiler.LlvmTarget.Wasm32Wasi, env: compiler.ParsedEnv.Wasm } }
 /// ARM64 Android, API 28+ (Bionic libc).
 pub const ANDROID_ARM64: Target = Target { parsed: compiler.ParsedTarget { target: compiler.LlvmTarget.Aarch64Android, env: compiler.ParsedEnv.Android } }
+/// Bare-metal Zilog Z80 (16-bit pointers, ELF32-Z80 via `llvm-z80`).
+pub const Z80_UNKNOWN: Target = Target { parsed: compiler.ParsedTarget { target: compiler.LlvmTarget.Z80Unknown, env: compiler.ParsedEnv.Elf } }
 
 /// Why `Target.parse` rejected its text: it names no target Blood builds for.
 @derive(std.Eq, std.Show)
@@ -137,6 +139,12 @@ pub fn Target.is_elf(t: Target) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn Target.is_wasm(t: Target) -> bool {
     t.obj_format() is compiler.ObjFormat.Wasm
+}
+
+/// Whether `t` emits Zilog Z80 code (`z80` / `z80-unknown-none-elf`).
+@budget(max_heap_allocs: 0)
+pub fn Target.is_z80(t: Target) -> bool {
+    t.arch() is compiler.TargetArch.Z80
 }
 
 /// Whether `t` links against musl libc.

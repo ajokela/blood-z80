@@ -289,7 +289,9 @@ priv fn push_state_helpers(mut out: str, link: str, cells: Vec<StateCell>, opts:
     let sets: str = ""
     let set_arms: str = ""
     let pw = target_ptr_width(target)
-    let pal = ptr_bytes(pw)
+    let pal = ptr_align(pw)
+    let al4 = if pw is PtrWidth.B16 { 1u64 } else { 4u64 }
+    let al8 = if pw is PtrWidth.B16 { 1u64 } else { 8u64 }
     let split_ptr32 = !opts.process && pw is PtrWidth.B32
     for k in 0..cells.len() {
         let c = cells[k]
@@ -315,9 +317,9 @@ priv fn push_state_helpers(mut out: str, link: str, cells: Vec<StateCell>, opts:
                 if split_ptr32 { get_arms.push("  %v$i = load ptr, ptr %c$i, align $pal\n  %w32_$i = ptrtoint ptr %v$i to i32\n  %w$i = zext i32 %w32_$i to i64\n  ret i64 %w$i\n") }
                 else { get_arms.push("  %v$i = load ptr, ptr %c$i, align $pal\n  %w$i = ptrtoint ptr %v$i to i64\n  ret i64 %w$i\n") }
             } else if c.width == 4 {
-                get_arms.push("  %v$i = load i32, ptr %c$i, align 4\n  %w$i = zext i32 %v$i to i64\n  ret i64 %w$i\n")
+                get_arms.push("  %v$i = load i32, ptr %c$i, align $al4\n  %w$i = zext i32 %v$i to i64\n  ret i64 %w$i\n")
             } else {
-                get_arms.push("  %v$i = load i64, ptr %c$i, align 8\n  ret i64 %v$i\n")
+                get_arms.push("  %v$i = load i64, ptr %c$i, align $al8\n  ret i64 %v$i\n")
             }
             // Process targets handle `Environment` above; skip setter when `opts.process == false` (freestanding wasm).
             if opts.with_set && !c.read_only && !(c.owner is StateOwner.Environment) {
@@ -329,9 +331,9 @@ priv fn push_state_helpers(mut out: str, link: str, cells: Vec<StateCell>, opts:
                     if split_ptr32 { set_arms.push("  %n32_$i = trunc i64 %value to i32\n  %n$i = inttoptr i32 %n32_$i to ptr\n  store ptr %n$i, ptr %c$i, align $pal\n") }
                     else { set_arms.push("  %n$i = inttoptr i64 %value to ptr\n  store ptr %n$i, ptr %c$i, align $pal\n") }
                 } else if c.width == 4 {
-                    set_arms.push("  %n$i = trunc i64 %value to i32\n  store i32 %n$i, ptr %c$i, align 4\n")
+                    set_arms.push("  %n$i = trunc i64 %value to i32\n  store i32 %n$i, ptr %c$i, align $al4\n")
                 } else {
-                    set_arms.push("  store i64 %value, ptr %c$i, align 8\n")
+                    set_arms.push("  store i64 %value, ptr %c$i, align $al8\n")
                 }
                 if opts.attach_arena && c.slot == std.rt.STATE_ARENA_BASE {
                     set_arms.push("  %ata_nz$i = icmp ne i64 %value, 0\n  br i1 %ata_nz$i, label %s${i}_ata, label %s${i}_done\ns${i}_ata:\n  call void @__blood_arena_thread_attach()\n  br label %s${i}_done\ns${i}_done:\n")

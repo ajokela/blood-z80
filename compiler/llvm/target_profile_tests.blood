@@ -1,4 +1,4 @@
-/// Tests for `target_profile.blood`: all 18 `TARGET_PROFILES` rows and their pinned answers, the
+/// Tests for `target_profile.blood`: all 19 `TARGET_PROFILES` rows and their pinned answers, the
 /// ten Apple arm64 destinations' SDK/triple/floor facts, unified triple parsing (versioned and unversioned Apple
 /// spellings), `CAbi`, `ObjFormat`, `BlameSection`, `ErrnoKind`, artifact extensions, and
 /// `bind.Pack` roundtrip.
@@ -14,9 +14,9 @@ priv fn tp_pack_roundtrip(p: TargetProfile) -> TargetProfile fails { std.Malform
     out
 }
 
-test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
-    assert TARGET_PROFILES.len == 18
-    for i in 0..18 {
+test "all 19 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjFormat, ErrnoKind, and artifact extensions" {
+    assert TARGET_PROFILES.len == 19
+    for i in 0..19 {
         let p = TARGET_PROFILES[i]
         assert target_profile(p.target) == p
         assert target_from_name_or_triple(p.spelling()) == Option.Some(ParsedTarget { target: p.target, env: triple_default_env(p.os) })
@@ -25,7 +25,7 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert target_is_windows(p.target) == (p.os is TargetOsKind.Windows)
         assert target_is_wasm(p.target) == (p.obj_format is ObjFormat.Wasm)
         assert target_is_freestanding(p.target) == p.is_freestanding()
-        assert p.is_freestanding() == (p.target is LlvmTarget.Wasm32Unknown)
+        assert p.is_freestanding() == (p.target is LlvmTarget.Wasm32Unknown || p.target is LlvmTarget.Z80Unknown)
         assert target_ptr_width(p.target) == p.ptr_width
         assert target_stores_le(p.target) == (p.endian is Endian.Little)
         assert target_blame_section(p.target) == p.blame_section_name()
@@ -36,7 +36,7 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
         assert p.spelling().len > 0u64
         assert p.triple().len > 0u64
         assert tp_pack_roundtrip(p)? == p
-        for j in (i + 1)..18 {
+        for j in (i + 1)..19 {
             let q = TARGET_PROFILES[j]
             assert p.target != q.target
             assert p.spelling() != q.spelling()
@@ -112,15 +112,30 @@ test "all 18 TARGET_PROFILES rows agree on lookup, triple parsing, CAbi, ObjForm
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Size) == 64u64
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Nfds) == 32u64
     assert c_target_int_bits(LlvmTarget.Aarch64Android, CTargetIntKind.Off) == 64u64
+
+    // Zilog Z80 bare-metal (16-bit pointers, 1-byte ABI alignment, freestanding ELF)
+    let z80 = target_profile(LlvmTarget.Z80Unknown)
+    assert z80.arch == TargetArch.Z80 && z80.os == TargetOsKind.BareMetal && z80.ptr_width == PtrWidth.B16
+    assert z80.c_abi == CAbi.Z80 && z80.c_narrow_int_ext == CNarrowIntExt.None && z80.c_bool_ext == CBoolExt.None
+    assert z80.obj_format == ObjFormat.Elf && z80.uses_comdat() && z80.endian == Endian.Little
+    assert z80.blame_section == BlameSection.Omitted && z80.blame_section_name() == ""
+    assert z80.os_tag() == 3u8 && z80.is_freestanding() && z80.is_z80() && target_is_z80(LlvmTarget.Z80Unknown)
+    assert !z80.is_darwin() && !z80.is_windows() && !z80.is_wasm()
+    assert shard_layout(LlvmTarget.Z80Unknown) == LAYOUT_Z80
+    assert c_target_int_bits(LlvmTarget.Z80Unknown, CTargetIntKind.Long) == 32u64
+    assert c_target_int_bits(LlvmTarget.Z80Unknown, CTargetIntKind.Size) == 16u64
+    assert c_target_int_bits(LlvmTarget.Z80Unknown, CTargetIntKind.Nfds) == 32u64
+    assert c_target_int_bits(LlvmTarget.Z80Unknown, CTargetIntKind.Off) == 64u64
 }
 
 priv const LAYOUT_APPLE_ARM64: str = "e-m:o-i64:64-i128:128-n32:64-S128"
 priv const LAYOUT_ELF_ARM64: str = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
 priv const LAYOUT_WASM32: str = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+priv const LAYOUT_Z80: str = "e-m:o-p:16:8-i16:8-i32:8-i64:8-i128:8-f16:8-f32:8-f64:8-f128:8-ve-a:8-n8:16"
 
 /// Every target's OS tag, default environment, `is_windows`, `is_coff`, C `long` and `off_t` bits,
 /// and data layout, spelled out so no derived rule can move one silently.
-priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 18] = [
+priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64, u64, str); 19] = [
     (.Aarch64MacOs, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.X86_64MacOs, 1, .Darwin, false, false, 64, 64, "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
     (.X86_64Linux, 0, .Gnu, false, false, 64, 64, "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"),
@@ -139,6 +154,7 @@ priv const PINNED_TARGET_PROFILES: [(LlvmTarget, u8, ParsedEnv, bool, bool, u64,
     (.Aarch64Watchos, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64WatchosSimulator, 1, .Darwin, false, false, 64, 64, LAYOUT_APPLE_ARM64),
     (.Aarch64Android, 0, .Android, false, false, 64, 64, LAYOUT_ELF_ARM64),
+    (.Z80Unknown, 3, .Elf, false, false, 32, 64, LAYOUT_Z80),
 ]
 
 @budget(max_heap_allocs: 0)
@@ -173,7 +189,7 @@ test "is_windows reads only the OS and is_coff only the object format" {
 }
 
 test "each OS accepts its default C environment and no other, except musl on Linux" {
-    let envs: [ParsedEnv; 6] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android]
+    let envs: [ParsedEnv; 7] = [.Darwin, .Gnu, .Msvc, .Wasm, .Musl, .Android, .Elf]
     for p in TARGET_PROFILES {
         for env in envs {
             let musl_linux = p.os is .Linux && env is .Musl
@@ -402,6 +418,13 @@ test "unified target_from_triple accepts versioned and unversioned Apple app tri
     }
     assert want_android.triple() == "aarch64-unknown-linux-android28"
 
+    let want_z80 = ParsedTarget { target: LlvmTarget.Z80Unknown, env: ParsedEnv.Elf }
+    for ok in ["z80", "z80-unknown-none-elf", "z80-unknown-elf", "z80-unknown-unknown-elf", "z80-none-elf"] {
+        assert target_from_triple(ok) == Option.Some(LlvmTarget.Z80Unknown)
+        assert target_from_name_or_triple(ok) == Option.Some(want_z80)
+    }
+    assert want_z80.triple() == "z80-unknown-none-elf"
+
     for bad in [
         "", " ", "x86_64-apple-linux", "wasm32-pc-unknown", "aarch64-apple-darwin.", "aarch64-windows-gnu",
         "x86_64-linux-msvc", "wasm32-wasip", "arm64-unknown-ios", "x86_64-apple-ios", "arm64-apple-ios-msvc",
@@ -419,4 +442,36 @@ test "unified target_from_triple accepts versioned and unversioned Apple app tri
     ] {
         assert target_from_triple(bad) is Option.None
     }
+}
+
+test "z80 freestanding runtime IR, 16-bit C ABI declarations, and PtrWidth.B16 layout" {
+    assert ptr_bytes(PtrWidth.B16) == 2u64
+    assert ptr_align(PtrWidth.B16) == 1u64
+    assert max_type_bytes(PtrWidth.B16) == 32767u64
+    assert scalar_layout_for(BirScalar.U16, PtrWidth.B16) == TypeLayout { size: 2, align: 1 }
+    assert scalar_layout_for(BirScalar.U64, PtrWidth.B16) == TypeLayout { size: 8, align: 1 }
+    assert c_slice_size_ty(CAbi.Z80) == "i16"
+    assert or_empty(runtime_declaration_for("memcmp", PtrWidth.B16))
+        == "declare i16 @memcmp(ptr nocapture readonly, ptr nocapture readonly, i16) nounwind readonly"
+    assert or_empty(runtime_declaration_for("strcmp", PtrWidth.B16))
+        == "declare i16 @strcmp(ptr nocapture readonly, ptr nocapture readonly) nounwind readonly"
+    assert or_empty(runtime_declaration_for("memchr", PtrWidth.B16))
+        == "declare ptr @memchr(ptr readonly, i16, i16) nounwind readonly"
+    assert or_empty(runtime_declaration_for("memset", PtrWidth.B16))
+        == "declare ptr @memset(ptr, i16, i16) nounwind"
+    assert or_empty(runtime_declaration_for("strlen", PtrWidth.B16))
+        == "declare i16 @strlen(ptr nocapture readonly) nounwind readonly"
+    assert or_empty(runtime_declaration_for("malloc", PtrWidth.B16))
+        == "declare noalias ptr @malloc(i16) nounwind"
+
+    let rt = (RtInput { target: "z80-unknown-none-elf", arena_capacity_bytes: 0, unchecked_bounds: false }).emit_z80_rt_ir()?
+    assert rt.contains("target triple = \"z80-unknown-none-elf\"")
+    assert rt.contains("target datalayout = \"${LAYOUT_Z80}\"")
+    assert rt.contains("@_bss_end = external global i8")
+    assert rt.contains("@__blood_z80_alloc_aligned(i16 %size, i16 %align)")
+    assert rt.contains("@__blood_trap_integer_overflow")
+    assert rt.contains("@__blood_trap_bounds_check")
+    assert !rt.contains("define hidden ptr @memcpy(")
+    assert !rt.contains("define hidden ptr @memmove(")
+    assert !rt.contains("define hidden ptr @memset(")
 }

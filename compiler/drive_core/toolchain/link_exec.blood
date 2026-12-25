@@ -796,7 +796,7 @@ priv fn link_objects_staged(
     let fmt = target.obj_format()
     let wasm = fmt is compiler.ObjFormat.Wasm
     let apple = fmt is compiler.ObjFormat.MachO
-    let elf = fmt is compiler.ObjFormat.Elf
+    let elf = (fmt is compiler.ObjFormat.Elf) && !target.is_z80()
     let cc_prog = if wasm { link_wasm_ld_program() } else { link_cc_program(plan.kind, target, resolved_cc, plan.knobs.lto) }
     let is_clang = link_cc_is_clang(cc_prog)
     if apple {

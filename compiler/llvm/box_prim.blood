@@ -176,9 +176,9 @@ pub fn emit_std_box_primitive(mut e: Emit, mut run: FnEmit, m: BirModule, prim: 
     slice_len_assumes(mut e.out, mut fe, c.abi, e.memo.abi.ptr)
 
     let pw = e.memo.abi.ptr
-    let is_b32 = pw is PtrWidth.B32
-    let ity: str = if is_b32 { "i32" } else { "i64" }
-    let pal = ptr_bytes(pw)
+    let ity: str = ptr_idx_ty(pw)
+    let pal = ptr_align(pw)
+    let wal: u64 = if pw is PtrWidth.B16 { 1u64 } else { 8u64 }
 
     match prim {
         StdBoxPrimitive.New { box_ty: _, elem_ty } => {
@@ -201,19 +201,33 @@ pub fn emit_std_box_primitive(mut e: Emit, mut run: FnEmit, m: BirModule, prim: 
             push_box_store_param(mut e.out, mut fe, c.abi.params[0], 0u64, "%bx_cell", esa, pal)
             match c.abi.ret {
                 RetAbi.Sret { .. } => {
-                    if is_b32 {
-                        inst_push(mut e.out, fe, "  %bx_raw32 = trunc i64 %bx_raw64 to i32")
-                        inst_push(mut e.out, fe, "  store i32 %bx_raw32, ptr %__sret, align 4")
-                    } else {
-                        inst_push(mut e.out, fe, "  store i64 %bx_raw64, ptr %__sret, align 8")
+                    match pw {
+                        PtrWidth.B16 => {
+                            inst_push(mut e.out, fe, "  %bx_raw16 = trunc i64 %bx_raw64 to i16")
+                            inst_push(mut e.out, fe, "  store i16 %bx_raw16, ptr %__sret, align 1")
+                        }
+                        PtrWidth.B32 => {
+                            inst_push(mut e.out, fe, "  %bx_raw32 = trunc i64 %bx_raw64 to i32")
+                            inst_push(mut e.out, fe, "  store i32 %bx_raw32, ptr %__sret, align 4")
+                        }
+                        PtrWidth.B64 => {
+                            inst_push(mut e.out, fe, "  store i64 %bx_raw64, ptr %__sret, align 8")
+                        }
                     }
                     inst_push(mut e.out, fe, "  ret void")
                 }
-                _ => if is_b32 {
-                    inst_push(mut e.out, fe, "  %bx_raw32 = trunc i64 %bx_raw64 to i32")
-                    inst_push(mut e.out, fe, "  ret i32 %bx_raw32")
-                } else {
-                    inst_push(mut e.out, fe, "  ret i64 %bx_raw64")
+                _ => match pw {
+                    PtrWidth.B16 => {
+                        inst_push(mut e.out, fe, "  %bx_raw16 = trunc i64 %bx_raw64 to i16")
+                        inst_push(mut e.out, fe, "  ret i16 %bx_raw16")
+                    }
+                    PtrWidth.B32 => {
+                        inst_push(mut e.out, fe, "  %bx_raw32 = trunc i64 %bx_raw64 to i32")
+                        inst_push(mut e.out, fe, "  ret i32 %bx_raw32")
+                    }
+                    PtrWidth.B64 => {
+                        inst_push(mut e.out, fe, "  ret i64 %bx_raw64")
+                    }
                 }
             }
         }
@@ -227,8 +241,8 @@ pub fn emit_std_box_primitive(mut e: Emit, mut run: FnEmit, m: BirModule, prim: 
             e.out.push("  %bx_raw = load "); e.out.push(ity); e.out.push(", ptr %arg_0, align "); e.out.push_u64(pal); push_inst_end(mut e.out, fe)
             e.out.push("  %bx_tk = and "); e.out.push(ity); e.out.push(" %bx_raw, 1"); push_inst_end(mut e.out, fe)
             e.out.push("  %bx_cln = and "); e.out.push(ity); e.out.push(" %bx_raw, -2"); push_inst_end(mut e.out, fe)
-            if is_b32 {
-                inst_push(mut e.out, fe, "  %bx_tk64 = zext i32 %bx_tk to i64")
+            if pw is PtrWidth.B32 || pw is PtrWidth.B16 {
+                e.out.push("  %bx_tk64 = zext "); e.out.push(ity); e.out.push(" %bx_tk to i64"); push_inst_end(mut e.out, fe)
             } else {
                 inst_push(mut e.out, fe, "  %bx_tk64 = add i64 %bx_tk, 0")
             }
@@ -256,7 +270,7 @@ pub fn emit_std_box_primitive(mut e: Emit, mut run: FnEmit, m: BirModule, prim: 
                 let sty = str_handle_ty(pw)
                 let li = str_len_idx(pw)
                 let ci = str_cap_idx(pw)
-                e.out.push("  %bx_sv = load "); e.out.push(sty); e.out.push(", ptr %bx_cell, align 8"); push_inst_end(mut e.out, fe)
+                e.out.push("  %bx_sv = load "); e.out.push(sty); e.out.push(", ptr %bx_cell, align "); e.out.push_u64(wal); push_inst_end(mut e.out, fe)
                 e.out.push("  %bx_w0 = extractvalue "); e.out.push(sty); e.out.push(" %bx_sv, 0"); push_inst_end(mut e.out, fe)
                 e.out.push("  %bx_w1 = extractvalue "); e.out.push(sty); e.out.push(" %bx_sv, "); e.out.push_u64(li); push_inst_end(mut e.out, fe)
                 e.out.push("  %bx_cap = extractvalue "); e.out.push(sty); e.out.push(" %bx_sv, "); e.out.push_u64(ci); push_inst_end(mut e.out, fe)

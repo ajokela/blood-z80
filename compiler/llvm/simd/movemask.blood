@@ -64,7 +64,7 @@ priv fn target_is_le_neon(t: LlvmTarget) -> bool {
         | LlvmTarget.Aarch64Xros | LlvmTarget.Aarch64XrosSimulator
         | LlvmTarget.Aarch64Watchos | LlvmTarget.Aarch64WatchosSimulator => true
         LlvmTarget.X86_64MacOs | LlvmTarget.X86_64Linux | LlvmTarget.X86_64Windows
-        | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi => false
+        | LlvmTarget.Wasm32Unknown | LlvmTarget.Wasm32Wasi | LlvmTarget.Z80Unknown => false
     }
 }
 
@@ -624,6 +624,48 @@ priv fn emit_neon_pred_movemask(mut out: str, fe: FnEmitter, n: u64, w: u64, vt:
 /// On x86-64, masks with non-scan or escaping uses pass through a pure identity inline-asm barrier
 /// ([[movemask_needs_x86_barrier]]) so downstream `bitreverse`/`bswap` or SLP per-byte
 /// `bitreverse` cannot hit LLVM 18-23's `combineBITREVERSE` miscompile.
+/// Lowers `LaneOpKind.Movemask` on Z80 without `<W x i1>` bitcasts: `llvm-z80`'s GlobalISel
+/// legalizer cannot legalize `G_MERGE_VALUES` of `s1` scalars into `s16`/`s32`/`s64`. Packs each
+/// 8-lane chunk into an `i8` first, then widens and shifts bytes into `dty` (`i32` or `i64`).
+priv fn emit_z80_movemask(mut out: str, fe: FnEmitter, n: u64, w: u64, vt: str, mv: str, dreg: str) {
+    let dty = if w == 64 { "i64" } else { "i32" }
+    let chunks = (w + 7) / 8
+    let acc = ""
+    for ci in 0..chunks {
+        let base = ci * 8
+        let rem = w - base
+        let chunk_lanes = if rem < 8 { rem } else { 8 }
+        let byte_acc = ""
+        for k in 0..chunk_lanes {
+            let idx = base + k
+            emit_ir3(mut out, fe, "  %lmm_e~0_~n = extractelement ~1 ~2, i32 ~0\n  %lmm_m~0_~n = and i8 %lmm_e~0_~n, 1\n", n, "$idx", vt, mv)
+            if k == 0 {
+                byte_acc = "%lmm_m${idx}_$n"
+            } else {
+                emit_ir3(mut out, fe, "  %lmm_s~0_~n = shl i8 %lmm_m~0_~n, ~1\n  %lmm_o~0_~n = or i8 ~2, %lmm_s~0_~n\n", n, "$idx", "$k", byte_acc)
+                byte_acc = "%lmm_o${idx}_$n"
+            }
+        }
+        if chunks == 1 {
+            emit_ir3(mut out, fe, "  ~0 = zext i8 ~1 to ~2\n", n, dreg, byte_acc, dty)
+            return
+        }
+        emit_ir3(mut out, fe, "  %lmm_bz~0_~n = zext i8 ~1 to ~2\n", n, "$ci", byte_acc, dty)
+        if ci == 0 {
+            acc = "%lmm_bz0_$n"
+        } else {
+            let shift = ci * 8
+            emit_ir3(mut out, fe, "  %lmm_bs~0_~n = shl ~1 %lmm_bz~0_~n, ~2\n", n, "$ci", dty, "$shift")
+            if ci + 1 == chunks {
+                emit_ir4(mut out, fe, "  ~0 = or ~1 ~2, %lmm_bs~3_~n\n", n, dreg, dty, acc, "$ci")
+            } else {
+                emit_ir3(mut out, fe, "  %lmm_ba~0_~n = or ~1 ~2, %lmm_bs~0_~n\n", n, "$ci", dty, acc)
+                acc = "%lmm_ba${ci}_$n"
+            }
+        }
+    }
+}
+
 priv fn emit_lane_movemask(mut out: str, mut fe: FnEmitter, c: FnCtx, w: u64, dst: u32, src: u32) {
     let isa = fn_simd_isa(c.simd_isa, c.simd_features)
     let n = fresh_tmp(mut fe)
@@ -631,6 +673,10 @@ priv fn emit_lane_movemask(mut out: str, mut fe: FnEmitter, c: FnCtx, w: u64, ds
     let bt = "<$w x i1>"
     let mv = load_lane_value(mut out, mut fe, c.f, src, vt, 1)
     let dreg = reg_ssa(fe, dst)
+    if target_is_z80(c.target) {
+        emit_z80_movemask(mut out, fe, n, w, vt, mv, dreg)
+        return
+    }
     if isa is SimdIsa.WasmSimd128 && (w == 16 || w == 32 || w == 64) {
         emit_wasm_movemask(mut out, mut fe, c, n, w, vt, mv, dst, dreg)
         return

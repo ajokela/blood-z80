@@ -27,7 +27,7 @@ pub fn c_target_int_bits(t: LlvmTarget, kind: CTargetIntKind) -> u64 {
     let linux = c_target_int_all_64(t)
     match kind {
         .Long => match p.os {
-            .Windows => 32
+            .Windows | .BareMetal => 32
             .Linux | .Android | .MacOs | .Ios | .IosSimulator | .MacCatalyst
             | .Tvos | .TvosSimulator | .VisionOs | .VisionOsSimulator
             | .WatchOs | .WatchOsSimulator | .Wasi | .Unknown => ptr_bits
@@ -40,7 +40,11 @@ pub fn c_target_int_bits(t: LlvmTarget, kind: CTargetIntKind) -> u64 {
 
 /// The scalar C sees for a `CTargetIntKind` on `t`.
 pub fn c_target_int_scalar(t: LlvmTarget, kind: CTargetIntKind, signed: bool) -> BirScalar {
-    if c_target_int_bits(t, kind) == 32 { if signed { BirScalar.I32 } else { BirScalar.U32 } } else { if signed { BirScalar.I64 } else { BirScalar.U64 } }
+    match c_target_int_bits(t, kind) {
+        16 => if signed { BirScalar.I16 } else { BirScalar.U16 }
+        32 => if signed { BirScalar.I32 } else { BirScalar.U32 }
+        _ => if signed { BirScalar.I64 } else { BirScalar.U64 }
+    }
 }
 
 /// Whether `ty` is out of range or a leaf `BirTypeNode` that cannot embed a target-sized C integer.

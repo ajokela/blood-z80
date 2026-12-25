@@ -1,0 +1,191 @@
+/// Freestanding 16-bit Zilog Z80 LLVM IR runtime emitter (`rt.ll`).
+///
+/// Emits a zero-libc, single-threaded freestanding runtime for `z80-unknown-none-elf`
+/// (`PtrWidth.B16`, 1-byte ABI alignment):
+/// - Compact trap handlers that record the 1-based trap code into `@__blood_trap_code` and
+///   `@__blood_last_trap` before executing `@llvm.trap()` (lowering to `HALT` on Z80).
+/// - Minimal 16-bit bump allocator starting at `@__bss_end` (provided by `z80.ld`) up to a
+///   safe ceiling (`0xE000`, leaving room for the stack and MMIO at the top of 64 KiB RAM);
+///   stripped completely by `ld.lld --gc-sections` for no-alloc freestanding programs.
+/// - Relying on `llvm-z80`'s `z80_rt.a` for native Z80 `memcpy`/`memmove`/`memset`/`memcmp`/
+///   `memchr`/`strlen`/`strcmp` (matching `C_RT_SIGS_16` `i16` `int`/`size_t`) and providing
+///   minimal stubs for non-bare-metal libc symbols referenced by shared `std` code.
+namespace compiler;
+
+/// Freestanding Z80 runtime emission seam for `RtInput`.
+pub trait Z80RtEmit {
+    /// Emit the self-contained freestanding `z80-unknown-none-elf` runtime IR (`rt.ll`).
+    fn emit_z80_rt_ir(rt: Self) -> str fails { BodyGap }
+}
+
+impl Z80RtEmit for RtInput {
+    fn emit_z80_rt_ir(rt: RtInput) -> str fails { BodyGap } {
+        z80_rt_ir(rt)?
+    }
+}
+
+/// Top of the Z80 bump heap (`0xE000`, reserving `0xE000..=0xFFFF` for stack and MMIO).
+priv const Z80_HEAP_LIMIT: u64 = 57344u64;
+
+priv fn z80_rt_ir(rt: RtInput) -> str fails { BodyGap } {
+    if rt.mode is RtMode.Shared {
+        fail BodyGap { reason: "shared runtime is supplied by the host" }
+    }
+    let target = LlvmTarget.Z80Unknown
+    let triple = target_profile(target).triple()
+    let layout = shard_layout(target)
+    let link = rt_visibility(rt.mode)
+    let tls = rt_tls_model(rt.mode, target)
+    let out = str_cap_seed(16384u64, "source_filename = \"blood\"\n; Freestanding ${triple} runtime\n")
+    out.push("target datalayout = \"${layout}\"\ntarget triple = \"${triple}\"\n\n")
+    out.push("${DECL_TLS_ADDR}\n${DECL_TRAP}\n")
+    out.push("declare void @llvm.memcpy.p0.p0.i16(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i16, i1 immarg)\n")
+    out.push("declare void @llvm.memmove.p0.p0.i16(ptr nocapture writeonly, ptr nocapture readonly, i16, i1 immarg)\n")
+    out.push("declare void @llvm.memset.p0.i16(ptr nocapture writeonly, i8, i16, i1 immarg)\n")
+    out.push("${DECL_MEMCPY}\n${DECL_MEMMOVE}\n${DECL_MEMSET}\n\n")
+
+    // Linker symbol from z80.ld marking end of .bss (start of free RAM).
+    // Z80's `m:o` mangling prepends one `_`, so `@_bss_end` resolves to `__bss_end`.
+    out.push("@_bss_end = external global i8\n")
+    out.push("@__blood_z80_bump = ${link}global i16 0, align 1\n")
+    out.push("@__blood_z80_errno = private ${tls} global i32 0, align 1\n")
+    out.push("@__blood_last_trap = ${link}global { i32, i32, ptr, i32 } zeroinitializer, align 1\n")
+    out.push("@__blood_buf_empty = ${link}global [8 x i8] zeroinitializer, align 1\n")
+    out.push("%ArenaDropNode = type { ptr, i64, ptr, i64, ptr }\n")
+    out.push("%FailTrace = type $FAIL_TRACE_TYPE\n")
+
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_heap_allocs", "0")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_heap_bytes", "0")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_heap_deadline", "-1")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_arena_base", "null")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_arena_wm", "0")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_arena_cap", "${rt.arena_capacity_bytes}")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_arena_drops", "null")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_fail", "zeroinitializer")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_argc", "0")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_argv", "null")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_buffer_copies", "0")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_copy_deadline", "-1")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_environ", "null")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_active_scope", "null")
+    push_rt_global_def(mut out, rt.mode, target, link, TEST_SKIP_HOOK_SYM, "null")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_trap_code", "0")
+    push_rt_global_def(mut out, rt.mode, target, link, "@__blood_dead_head", "null")
+    out.push("@__blood_draining = ${link}${tls} global i1 false, align 1\n")
+    push_rt_global_def(mut out, rt.mode, target, link, "@$STEPS_LEFT_GLOBAL", "-1")
+    out.push(rt_singletons_defined_for(rt.mode, link, target))
+    push_cstr_linked(mut out, "@.blame_host", "<host>", link, Option.None)
+    push_cstr_linked(mut out, "@.blame_caller", "caller", link, Option.None)
+    push_cstr_linked(mut out, "@.blame_callee", "callee", link, Option.None)
+    push_cstr_linked(mut out, "@.fail_head", "blood failure: ", link, Option.None)
+    for i in 0..RT_FMT_BASE.len() { push_cstr_linked(mut out, RT_FMT_BASE[i].sym, RT_FMT_BASE[i].text, link, Option.None) }
+    out.push("\n")
+
+    push_z80_allocator(mut out, link)
+    push_z80_libc_primitives(mut out, link)
+    push_state_helpers(mut out, link, state_cells(), StateHelperOptions { with_set: true, process: false, attach_arena: false }, target)
+    out.push("\n")
+    push_z80_traps(mut out, link, RtTrapOptions { unchecked: rt.unchecked_bounds, library: false, ignore_site: true })
+    push_z80_cell_and_arena(mut out, link)
+
+    let suffix = target_cpu_attr_suffix(rt.target_attrs)
+    out.push("\nattributes #0 = { nounwind \"no-builtins\" \"frame-pointer\"=\"non-leaf\"${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
+    out
+}
+
+/// Minimal 16-bit aligned bump allocator (`__bss_end .. Z80_HEAP_LIMIT`, minimum 8-byte alignment
+/// so low pointer tag bits stay clear for `std.rt.buf_free_sized`).
+/// Discarded by `--gc-sections` when the program performs no heap allocation.
+priv fn push_z80_allocator(mut out: str, link: str) {
+    push_ir_fn(mut out, "define private noalias ptr @__blood_z80_alloc_aligned(i16 %size, i16 %align) #0", [
+        ("entry", ["%cur0 = load i16, ptr @__blood_z80_bump, align 1", "%uninit = icmp eq i16 %cur0, 0", "%base0 = ptrtoint ptr @_bss_end to i16", "%raw = select i1 %uninit, i16 %base0, i16 %cur0", "%a_lt8 = icmp ult i16 %align, 8", "%a16 = select i1 %a_lt8, i16 8, i16 %align", "%a32 = zext i16 %a16 to i32", "%mask = sub i32 %a32, 1", "%inv = xor i32 %mask, -1", "%raw32 = zext i16 %raw to i32", "%al0 = add nuw i32 %raw32, %mask", "%cur32 = and i32 %al0, %inv", "%sz_z = icmp eq i16 %size, 0", "%req = select i1 %sz_z, i16 1, i16 %size", "%req32 = zext i16 %req to i32", "%end32 = add nuw i32 %cur32, %req32", "%over = icmp ugt i32 %end32, ${Z80_HEAP_LIMIT}", "br i1 %over, label %oom, label %ok"]),
+        ("ok", ["%end16 = trunc i32 %end32 to i16", "store i16 %end16, ptr @__blood_z80_bump, align 1", "%cur16 = trunc i32 %cur32 to i16", "%p = inttoptr i16 %cur16 to ptr", "ret ptr %p"]),
+        ("oom", ["ret ptr null"]),
+    ])
+    push_ir_fn(mut out, "define ${link}noalias ptr @malloc(i16 %size) #0", [
+        ("entry", ["%p = tail call ptr @__blood_z80_alloc_aligned(i16 %size, i16 8)", "ret ptr %p"]),
+    ])
+    push_ir_fn(mut out, "define ${link}void @free(ptr %p) #0", [
+        ("entry", ["ret void"]),
+    ])
+    push_ir_fn(mut out, "define ${link}i32 @posix_memalign(ptr %out, i16 %align, i16 %size) #0", [
+        ("entry", ["%p = call ptr @__blood_z80_alloc_aligned(i16 %size, i16 %align)", "%null = icmp eq ptr %p, null", "br i1 %null, label %oom, label %ok"]),
+        ("ok", ["store ptr %p, ptr %out, align 1", "ret i32 0"]),
+        ("oom", ["ret i32 12"]),
+    ])
+    push_ir_fn(mut out, "define ${link}ptr @calloc(i16 %count, i16 %size) #0", [
+        ("entry", ["%c32 = zext i16 %count to i32", "%s32 = zext i16 %size to i32", "%tot = mul nuw i32 %c32, %s32", "%hi = icmp ugt i32 %tot, 32767", "br i1 %hi, label %oom, label %alloc"]),
+        ("alloc", ["%n16 = trunc i32 %tot to i16", "%p = call ptr @__blood_z80_alloc_aligned(i16 %n16, i16 8)", "%null = icmp eq ptr %p, null", "br i1 %null, label %oom, label %zero"]),
+        ("zero", ["%nz = icmp ne i16 %n16, 0", "br i1 %nz, label %fill, label %done"]),
+        ("fill", ["call void @llvm.memset.p0.i16(ptr nonnull align 1 %p, i8 0, i16 %n16, i1 false)", "br label %done"]),
+        ("done", ["ret ptr %p"]),
+        ("oom", ["ret ptr null"]),
+    ])
+    push_ir_fn(mut out, "define ${link}ptr @realloc(ptr %p, i16 %bytes) #0", [
+        ("entry", ["%np = call ptr @__blood_z80_alloc_aligned(i16 %bytes, i16 8)", "%nnull = icmp eq ptr %np, null", "%pnull = icmp eq ptr %p, null", "%skip = or i1 %nnull, %pnull", "br i1 %skip, label %done, label %copy"]),
+        ("copy", ["call void @llvm.memcpy.p0.p0.i16(ptr nonnull align 1 %np, ptr nonnull align 1 %p, i16 %bytes, i1 false)", "br label %done"]),
+        ("done", ["ret ptr %np"]),
+    ])
+}
+
+/// Freestanding stubs for hosted libc symbols referenced by shared `std` code.
+/// `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, and `strcmp` are supplied in
+/// native Z80 assembly by `llvm-z80`'s `z80_rt.a` (matching `C_RT_SIGS_16` `i16` `int`/`size_t`).
+priv fn push_z80_libc_primitives(mut out: str, link: str) {
+    out.push("define ${link}ptr @__errno_location() #0 {\nentry:\n  %p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_z80_errno)\n  ret ptr %p\n}\n")
+    out.push("define ${link}ptr @getenv(ptr nocapture readonly %name) #0 {\nentry:\n  ret ptr null\n}\n")
+    out.push("define ${link}i32 @printf(ptr nocapture readonly %fmt, ...) #0 {\nentry:\n  ret i32 0\n}\n")
+    out.push("define ${link}i32 @dprintf(i32 %fd, ptr nocapture readonly %fmt, ...) #0 {\nentry:\n  ret i32 0\n}\n")
+    out.push("define ${link}void @__blood_rt_write_err(ptr %buf, i64 %len) cold noinline #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_rt_write_err_escaped(ptr %p, i64 %len, ptr %alphabet) cold noinline #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}i32 @fflush(ptr %f) #0 {\nentry:\n  ret i32 0\n}\n")
+    out.push("define ${link}i32 @putchar(i32 %c) #0 {\nentry:\n  ret i32 %c\n}\n")
+    out.push("define ${link}i16 @write(i32 %fd, ptr %buf, i16 %n) #0 {\nentry:\n  ret i16 -1\n}\n")
+    out.push("define ${link}i32 @dup2(i32 %a, i32 %b) #0 {\nentry:\n  ret i32 -1\n}\n")
+    out.push("define ${link}i32 @snprintf(ptr %buf, i16 %cap, ptr nocapture readonly %fmt, ...) #0 {\nentry:\n  ret i32 0\n}\n")
+    out.push("define ${link}i64 @strtoll(ptr %s, ptr %endp, i32 %base) #0 {\nentry:\n  ret i64 0\n}\n")
+    out.push("define ${link}i64 @strtoull(ptr %s, ptr %endp, i32 %base) #0 {\nentry:\n  ret i64 0\n}\n")
+    out.push("define ${link}double @strtod(ptr %s, ptr %endp) #0 {\nentry:\n  ret double 0.0\n}\n")
+    out.push("define ${link}void @_exit(i32 %code) noreturn #0 {\nentry:\n  call void @__blood_z80_record_trap(i32 255) #1\n  unreachable\n}\n\n")
+}
+
+/// Compact Z80 trap handlers: record the 1-based trap code in `@__blood_trap_code` and
+/// `@__blood_last_trap`, then execute `@llvm.trap()` (`HALT`).
+priv fn push_z80_traps(mut out: str, link: str, trap_opts: RtTrapOptions) {
+    out.push("define ${link}void @__blood_blame(ptr %party, ptr %fn_name, i32 %expr_id) cold noinline #0 {\nentry:\n  ret void\n}\n\n")
+    push_ir_fn(mut out, "define private void @__blood_z80_record_trap(i32 %kind) #1", [
+        ("entry", ["%tcp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_trap_code)", "store volatile i32 %kind, ptr %tcp, align 1", "store volatile i32 %kind, ptr @__blood_last_trap, align 1", "call void @llvm.trap()", "unreachable"]),
+    ])
+    let mask = (0xFFu8 ^ std.rt.TRAP_FLAG_FATAL).to_u64()
+    out.push("define ${link}void @__blood_rt_trap(i8 %kind, i64 %site) cold noreturn noinline #0 {\nentry:\n  %code = and i8 %kind, $mask\n  %c32 = zext i8 %code to i32\n  call void @__blood_z80_record_trap(i32 %c32) #1\n  unreachable\n}\n")
+    let _ = trap_opts
+    out.push("define ${link}void @__blood_fail_report() cold noreturn noinline #0 {\nentry:\n  call void @__blood_z80_record_trap(i32 255) #1\n  unreachable\n}\n\n")
+    let names = trap_names()
+    let ovf_d: u64 = for i in 0..names.len() { if names[i] == "integer_overflow" { break i + 1 } } else { 1 }
+    for i in 0..names.len() {
+        let code = i + 1
+        out.push("define ${link}void @__blood_trap_${names[i]}(ptr %site) cold noreturn noinline #0 {\nentry:\n  call void @__blood_z80_record_trap(i32 $code) #1\n  unreachable\n}\n")
+    }
+    out.push("define ${link}void @__blood_trap_overflow_among(ptr %sites, i32 %n) cold noreturn noinline #0 {\nentry:\n  call void @__blood_z80_record_trap(i32 $ovf_d) #1\n  unreachable\n}\n")
+    let bnd_d: u64 = for i in 0..names.len() { if names[i] == "bounds_check" { break i + 1 } } else { 4 }
+    out.push("define ${link}void @__blood_trap_bounds(ptr %site, i64 %index, i64 %len) cold noreturn noinline #0 {\nentry:\n  call void @__blood_z80_record_trap(i32 $bnd_d) #1\n  unreachable\n}\n\n")
+}
+
+/// Minimal cell/arena hooks so programs using Blood's standard runtime declarations link cleanly.
+priv fn push_z80_cell_and_arena(mut out: str, link: str) {
+    push_ir_fn(mut out, "define ${link}noalias nonnull ptr @__blood_cell_alloc(i64 %size, i64 %align, ptr %site) #0", [
+        ("entry", ["%too_big = icmp ugt i64 %size, 32767", "br i1 %too_big, label %fail, label %alloc"]),
+        ("alloc", ["%s16 = trunc i64 %size to i16", "%a16 = trunc i64 %align to i16", "%p = call ptr @__blood_z80_alloc_aligned(i16 %s16, i16 %a16)", "%null = icmp eq ptr %p, null", "br i1 %null, label %fail, label %ok"]),
+        ("ok", ["ret ptr %p"]),
+        ("fail", ["call void @__blood_trap_arena_out_of_memory(ptr %site) #1", "unreachable"]),
+    ])
+    out.push("define ${link}void @__blood_cell_free(ptr %p) #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_cell_drop(ptr %slot, ptr %dispose) alwaysinline #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_schedule_drop(ptr nonnull %hdr, ptr nonnull %dispose) noinline #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_schedule_clone(ptr nonnull %slot, ptr nonnull %clone_fn) noinline #0 {\nentry:\n  call void %clone_fn(ptr nonnull %slot)\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_arena_link_drop(ptr %node, i64 %wm, ptr %data, i64 %len, ptr %drop_fn) #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_arena_restore(i64 %wm) noinline #0 {\nentry:\n  %tls_wm = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  store i64 %wm, ptr %tls_wm, align 1\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_arena_scratch_reset() #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}void @__blood_arena_foreign_exit(i64 %saved_wm) #0 {\nentry:\n  ret void\n}\n")
+    out.push("define ${link}void @blood_rt_run_job(i64 %code, i64 %env) #0 {\nentry:\n  %fp = inttoptr i64 %code to ptr\n  %ep = inttoptr i64 %env to ptr\n  %r = call fastcc i8 %fp(ptr %ep)\n  ret void\n}\n")
+}

@@ -18,7 +18,7 @@ priv fn emit_frame_address(mut e: Emit, mut fe: FnEmitter, target: LlvmTarget, d
             emit_ir0(mut e.out, fe, fa_ir, n)
             emit_ir1(mut e.out, fe, "  ~0 = ptrtoint ptr %fa_~n to i64\n", n, dst_ssa)
         }
-        .Wasm32 => {
+        .Wasm32 | .Z80 => {
             emit_ir1(mut e.out, fe, "  ~0 = add i64 0, 0\n", 0, dst_ssa)
         }
     }
@@ -241,7 +241,7 @@ pub fn push_scalar_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, op
                         fe.traps.sites.push(decl_row("@llvm.aarch64.isb", "declare void @llvm.aarch64.isb(i32) nounwind"))
                         inst_push(mut e.out, fe, "  call void @llvm.aarch64.isb(i32 15)")
                     }
-                    .Wasm32 => ()
+                    .Wasm32 | .Z80 => ()
                 }
                 let t = llvm_ty(m, mut e.memo, ty)
                 emit_ir3(mut e.out, fe, "  ~0 = select i1 true, ~1 ~2, ~1 ~2\n", 0, d, t, s)
@@ -419,7 +419,7 @@ priv fn push_unwind_begin(mut e: Emit, mut fe: FnEmitter, c: FnCtx, dst: u32) {
     let rc = rt_singleton(RtSingleton.Tls)
     fe.traps.sites.push(rt_cell_row(c.rt_mode, c.target, .Tls))
     let n = fresh_tmp(mut fe)
-    let idx_ty = if target_ptr_width(c.target) is PtrWidth.B32 { "i32" } else { "i64" }
+    let idx_ty = ptr_idx_ty(target_ptr_width(c.target))
     let off = std.rt.TLS_MASK_DEPTH
     let mask = std.rt.TLS_MASK_DEPTH_MASK
     let hi = mask ^ 0xFFFF_FFFF_FFFF_FFFFu64
@@ -428,14 +428,14 @@ priv fn push_unwind_begin(mut e: Emit, mut fe: FnEmitter, c: FnCtx, dst: u32) {
     let hi_s = ir_id("", hi)
     emit_ir1(mut e.out, fe, "  %uwb_tp_~n = ~0\n", n, rt_tls_addr_call(c.rt_mode, c.target, rc.sym))
     emit_ir2(mut e.out, fe, "  %uwb_p_~n = getelementptr inbounds i8, ptr %uwb_tp_~n, ~0 ~1\n", n, idx_ty, off_s)
-    emit_ir0(mut e.out, fe, "  %uwb_cur_~n = load i64, ptr %uwb_p_~n, align 8\n", n)
+    emit_ir0(mut e.out, fe, "  %uwb_cur_~n = load i64, ptr %uwb_p_~n, align ~w\n", n)
     emit_ir1(mut e.out, fe, "  %uwb_d_~n = and i64 %uwb_cur_~n, ~0\n", n, mask_s)
     emit_ir1(mut e.out, fe, "  %uwb_lt_~n = icmp ult i64 %uwb_d_~n, ~0\n", n, mask_s)
     emit_ir0(mut e.out, fe, "  %uwb_inc_~n = add nuw nsw i64 %uwb_d_~n, 1\n", n)
     emit_ir1(mut e.out, fe, "  %uwb_nd_~n = select i1 %uwb_lt_~n, i64 %uwb_inc_~n, i64 ~0\n", n, mask_s)
     emit_ir1(mut e.out, fe, "  %uwb_hi_~n = and i64 %uwb_cur_~n, ~0\n", n, hi_s)
     emit_ir0(mut e.out, fe, "  %uwb_nv_~n = or i64 %uwb_hi_~n, %uwb_nd_~n\n", n)
-    emit_ir0(mut e.out, fe, "  store i64 %uwb_nv_~n, ptr %uwb_p_~n, align 8\n", n)
+    emit_ir0(mut e.out, fe, "  store i64 %uwb_nv_~n, ptr %uwb_p_~n, align ~w\n", n)
     emit_ir1(mut e.out, fe, "  ~0 = trunc i64 %uwb_d_~n to i32\n", n, reg_ssa(fe, dst))
 }
 
@@ -446,18 +446,18 @@ priv fn push_unwind_end(mut e: Emit, mut fe: FnEmitter, c: FnCtx, prev: u32) {
     let rc = rt_singleton(RtSingleton.Tls)
     fe.traps.sites.push(rt_cell_row(c.rt_mode, c.target, .Tls))
     let n = fresh_tmp(mut fe)
-    let idx_ty = if target_ptr_width(c.target) is PtrWidth.B32 { "i32" } else { "i64" }
+    let idx_ty = ptr_idx_ty(target_ptr_width(c.target))
     let off = std.rt.TLS_MASK_DEPTH
     let hi = std.rt.TLS_MASK_DEPTH_MASK ^ 0xFFFF_FFFF_FFFF_FFFFu64
     let off_s = ir_id("", off)
     let hi_s = ir_id("", hi)
     emit_ir1(mut e.out, fe, "  %uwe_tp_~n = ~0\n", n, rt_tls_addr_call(c.rt_mode, c.target, rc.sym))
     emit_ir2(mut e.out, fe, "  %uwe_p_~n = getelementptr inbounds i8, ptr %uwe_tp_~n, ~0 ~1\n", n, idx_ty, off_s)
-    emit_ir0(mut e.out, fe, "  %uwe_cur_~n = load i64, ptr %uwe_p_~n, align 8\n", n)
+    emit_ir0(mut e.out, fe, "  %uwe_cur_~n = load i64, ptr %uwe_p_~n, align ~w\n", n)
     emit_ir1(mut e.out, fe, "  %uwe_hi_~n = and i64 %uwe_cur_~n, ~0\n", n, hi_s)
     emit_ir1(mut e.out, fe, "  %uwe_lo_~n = zext i32 ~0 to i64\n", n, reg_ssa(fe, prev))
     emit_ir0(mut e.out, fe, "  %uwe_nv_~n = or i64 %uwe_hi_~n, %uwe_lo_~n\n", n)
-    emit_ir0(mut e.out, fe, "  store i64 %uwe_nv_~n, ptr %uwe_p_~n, align 8\n", n)
+    emit_ir0(mut e.out, fe, "  store i64 %uwe_nv_~n, ptr %uwe_p_~n, align ~w\n", n)
 }
 
 /// The decimal spelling of [[std.rt.CONT_STATE_INTERRUPTED]] (`-1`) for the IR templates.
@@ -474,7 +474,7 @@ priv fn push_interrupt_take(mut e: Emit, mut fe: FnEmitter, c: FnCtx, dst: u32) 
     let rc = rt_singleton(RtSingleton.Tls)
     fe.traps.sites.push(rt_cell_row(c.rt_mode, c.target, .Tls))
     let n = fresh_tmp(mut fe)
-    let idx_ty = if target_ptr_width(c.target) is PtrWidth.B32 { "i32" } else { "i64" }
+    let idx_ty = ptr_idx_ty(target_ptr_width(c.target))
     let off = std.rt.TLS_CONT_STATE
     let running = std.rt.CONT_STATE_RUNNING
     let off_s = ir_id("", off)
@@ -482,11 +482,11 @@ priv fn push_interrupt_take(mut e: Emit, mut fe: FnEmitter, c: FnCtx, dst: u32) 
     push_ir_label_id(mut e.out, "itk_chk_", n)
     emit_ir1(mut e.out, fe, "  %itk_tp_~n = ~0\n", n, rt_tls_addr_call(c.rt_mode, c.target, rc.sym))
     emit_ir2(mut e.out, fe, "  %itk_p_~n = getelementptr inbounds i8, ptr %itk_tp_~n, ~0 ~1\n", n, idx_ty, off_s)
-    emit_ir0(mut e.out, fe, "  %itk_cur_~n = load i64, ptr %itk_p_~n, align 8\n", n)
+    emit_ir0(mut e.out, fe, "  %itk_cur_~n = load i64, ptr %itk_p_~n, align ~w\n", n)
     emit_ir1(mut e.out, fe, "  %itk_unw_~n = icmp eq i64 %itk_cur_~n, ~0\n", n, CONT_STATE_INTERRUPTED_IR)
     emit_ir0(mut e.out, fe, "  br i1 %itk_unw_~n, label %itk_clr_~n, label %itk_done_~n\n", n)
     push_ir_label_id(mut e.out, "itk_clr_", n)
-    emit_ir1(mut e.out, fe, "  store i64 ~0, ptr %itk_p_~n, align 8\n", n, ir_id("", running))
+    emit_ir1(mut e.out, fe, "  store i64 ~0, ptr %itk_p_~n, align ~w\n", n, ir_id("", running))
     emit_ir0(mut e.out, fe, "  br label %itk_done_~n\n", n)
     push_ir_label_id(mut e.out, "itk_done_", n)
     emit_ir1(mut e.out, fe, "  ~0 = phi i1 [ false, %itk_chk_~n ], [ true, %itk_clr_~n ]\n", n, reg_ssa(fe, dst))
@@ -499,12 +499,12 @@ pub fn push_interrupt_set(mut out: str, mut fe: FnEmitter, c: FnCtx) {
     let rc = rt_singleton(RtSingleton.Tls)
     fe.traps.sites.push(rt_cell_row(c.rt_mode, c.target, .Tls))
     let n = fresh_tmp(mut fe)
-    let idx_ty = if target_ptr_width(c.target) is PtrWidth.B32 { "i32" } else { "i64" }
+    let idx_ty = ptr_idx_ty(target_ptr_width(c.target))
     let off = std.rt.TLS_CONT_STATE
     let off_s = ir_id("", off)
     emit_ir1(mut out, fe, "  %its_tp_~n = ~0\n", n, rt_tls_addr_call(c.rt_mode, c.target, rc.sym))
     emit_ir2(mut out, fe, "  %its_p_~n = getelementptr inbounds i8, ptr %its_tp_~n, ~0 ~1\n", n, idx_ty, off_s)
-    emit_ir1(mut out, fe, "  store i64 ~0, ptr %its_p_~n, align 8\n", n, CONT_STATE_INTERRUPTED_IR)
+    emit_ir1(mut out, fe, "  store i64 ~0, ptr %its_p_~n, align ~w\n", n, CONT_STATE_INTERRUPTED_IR)
 }
 
 /// Reserve one 512-byte stack buffer in the function's entry block for Windows check diagnostics.

@@ -521,7 +521,7 @@ pub fn rt_bounds_trap_idx(mut out: str, mut fe: FnEmitter, idx: str, len: str) {
         inst_push(mut out, fe, "  unreachable")
     } else if fe.signal_safe {
         emit_ir0(mut out, fe, SIGNAL_TRAP_IR, 0)
-    } else if fe.ptr_width is PtrWidth.B32 {
+    } else if fe.ptr_width is PtrWidth.B32 || fe.ptr_width is PtrWidth.B16 {
         rt_bounds_trap(mut out, mut fe)
     } else {
         let site = emitter_site(mut fe, pos_origin(fe))
@@ -560,7 +560,11 @@ priv fn b32_len_range_for(m: BirModule, mut memo: AbiMemo, ty: u32) -> B32LenRan
 }
 
 priv fn ptr_idx_ty(w: PtrWidth) -> str {
-    if w is PtrWidth.B32 { "i32" } else { "i64" }
+    match w {
+        PtrWidth.B64 => "i64"
+        PtrWidth.B32 => "i32"
+        PtrWidth.B16 => "i16"
+    }
 }
 
 /// `base` advanced `off` bytes: `base` itself at byte 0, else `name` defined as one `i8` GEP. A
@@ -588,14 +592,17 @@ pub fn field_gep(mut out: str, fe: FnEmitter, m: BirModule, mut memo: EmitMemo, 
 priv struct B32LenLoadSpec { priv gep_dst: view str, priv dst: view str, priv agg_ty: view str, priv base_ptr: view str }
 
 priv fn emit_b32_len_load(mut out: str, fe: FnEmitter, spec: B32LenLoadSpec, range: B32LenRange) {
+    let idx_ty = ptr_idx_ty(fe.ptr_width)
+    let al = if fe.ptr_width is PtrWidth.B16 { "1" } else { "8" }
+    let lim = if fe.ptr_width is PtrWidth.B16 { "65536" } else { "4294967296" }
     match range {
-        B32LenRange.Under2Pow32 => emit_ir4(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, i32 0, i32 1\n  ~3 = load i64, ptr ~0, align 8, !range !{i64 0, i64 4294967296}\n", 0, spec.gep_dst, spec.agg_ty, spec.base_ptr, spec.dst)
-        B32LenRange.Unbounded => emit_ir4(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, i32 0, i32 1\n  ~3 = load i64, ptr ~0, align 8\n", 0, spec.gep_dst, spec.agg_ty, spec.base_ptr, spec.dst)
+        B32LenRange.Under2Pow32 => emit_ir4(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, ${idx_ty} 0, i32 1\n  ~3 = load i64, ptr ~0, align ${al}, !range !{i64 0, i64 ${lim}}\n", 0, spec.gep_dst, spec.agg_ty, spec.base_ptr, spec.dst)
+        B32LenRange.Unbounded => emit_ir4(mut out, fe, "  ~0 = getelementptr inbounds ~1, ptr ~2, ${idx_ty} 0, i32 1\n  ~3 = load i64, ptr ~0, align ${al}\n", 0, spec.gep_dst, spec.agg_ty, spec.base_ptr, spec.dst)
     }
 }
 
 priv fn emit_slice_len_load(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMemo, gep_dst: str, dst: str, base_ptr: str, ty: u32) {
-    if fe.ptr_width is PtrWidth.B32 {
+    if fe.ptr_width is PtrWidth.B32 || fe.ptr_width is PtrWidth.B16 {
         emit_b32_len_load(mut out, fe, B32LenLoadSpec { gep_dst, dst, agg_ty: "{ ptr, i64 }", base_ptr }, b32_len_range_for(m, mut memo, ty))
     } else {
         emit_ir3(mut out, fe, "  ~0 = getelementptr inbounds { ptr, i64 }, ptr ~1, i64 0, i32 1\n  ~2 = load i64, ptr ~0, align 8\n", 0, gep_dst, base_ptr, dst)
@@ -603,8 +610,8 @@ priv fn emit_slice_len_load(mut out: str, fe: FnEmitter, m: BirModule, mut memo:
 }
 
 priv fn emit_slice_pair_load(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMemo, prefix: str, agg: str, n: u64, base_ptr: str, ty: u32) {
-    if fe.ptr_width is PtrWidth.B32 {
-        emit_ir2(mut out, fe, "  %~0p_~n = load ptr, ptr ~1, align 4\n", n, prefix, base_ptr)
+    if fe.ptr_width is PtrWidth.B32 || fe.ptr_width is PtrWidth.B16 {
+        emit_ir2(mut out, fe, "  %~0p_~n = load ptr, ptr ~1, align ~p\n", n, prefix, base_ptr)
         emit_slice_len_load(mut out, fe, m, mut memo, "%${prefix}lp_$n", "%${prefix}l_$n", base_ptr, ty)
     } else {
         emit_ir3(mut out, fe, "  %~0_~n = load { ptr, i64 }, ptr ~2, align 8\n  %~1p_~n = extractvalue { ptr, i64 } %~0_~n, 0\n  %~1l_~n = extractvalue { ptr, i64 } %~0_~n, 1\n", n, agg, prefix, base_ptr)
@@ -807,11 +814,11 @@ priv fn walk_storage(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
                             compact = .Some(words)
                             emit_ir3(mut out, fe, "  %gepi_a_~n = trunc i64 ~0 to i32\n  %gep_a_~n = getelementptr [~2 x i32], ptr ~1, i32 %gepi_a_~n\n", n, idx, ptr, ir_id("", words))
                         } else {
-                            let idx_val: str = if fe.ptr_width is .B32 {
-                                emit_ir1(mut out, fe, "  %gepi_a_~n = trunc i64 ~0 to i32\n", n, idx)
+                            let idx_ty = ptr_idx_ty(fe.ptr_width)
+                            let idx_val: str = if fe.ptr_width is .B32 || fe.ptr_width is .B16 {
+                                emit_ir2(mut out, fe, "  %gepi_a_~n = trunc i64 ~0 to ~1\n", n, idx, idx_ty)
                                 ir_id("%gepi_a_", n)
                             } else { idx }
-                            let idx_ty = ptr_idx_ty(fe.ptr_width)
                             out.push("  %gep_a_"); out.push_u64(n); out.push(" = "); out.push(unsigned_gep_op(fe.ptr_width)); push_ty_fast(mut out, m, mut memo, ty); out.push(", ptr "); out.push(ptr); out.push(", "); out.push(idx_ty); out.push(" 0, "); out.push(idx_ty); out.push(" "); out.push(idx_val); push_inst_end(mut out, fe)
                         }
                         ptr = ir_id("%gep_a_", n)
@@ -825,8 +832,10 @@ priv fn walk_storage(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
                     }
                     BirTypeNode.Buf { elem: _ } => {
                         let need_cow = mutable && !buf_is_non_static_at(fe, c, place, i)
-                        let (hdr, len, cap): (str, str, str) = if fe.ptr_width is PtrWidth.B32 {
-                            emit_ir1(mut out, fe, "  %bf~n_h = load ptr, ptr ~0, align 4\n", n, ptr)
+                        let (hdr, len, cap): (str, str, str) = if fe.ptr_width is PtrWidth.B32 || fe.ptr_width is PtrWidth.B16 {
+                            let idx_ty = ptr_idx_ty(fe.ptr_width)
+                            let al = if fe.ptr_width is PtrWidth.B16 { "1" } else { "8" }
+                            emit_ir1(mut out, fe, "  %bf~n_h = load ptr, ptr ~0, align ~p\n", n, ptr)
                             let l: str = if !(bounds is Bounds.Proved) || need_cow {
                                 let spec_gep_dst = "%bf${n}_lp"
                                 let spec_dst = "%bf${n}_l"
@@ -835,7 +844,7 @@ priv fn walk_storage(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
                                 "%bf${n}_l"
                             } else { "" }
                             let cp: str = if need_cow {
-                                emit_ir1(mut out, fe, "  %bf~n_cp = getelementptr inbounds ~h, ptr ~0, i32 0, i32 2\n  %bf~n_c = load i64, ptr %bf~n_cp, align 8\n", n, ptr)
+                                emit_ir1(mut out, fe, "  %bf~n_cp = getelementptr inbounds ~h, ptr ~0, ${idx_ty} 0, i32 2\n  %bf~n_c = load i64, ptr %bf~n_cp, align ${al}\n", n, ptr)
                                 "%bf${n}_c"
                             } else { "" }
                             ("%bf${n}_h", l, cp)
@@ -1151,12 +1160,13 @@ pub fn place_is_str(m: BirModule, place: BirPlace, pty: u32) -> bool {
 
 priv fn push_str_handle(mut out: str, mut fe: FnEmitter, dst: u32, ptr: str, len: str, cap: str) {
     let n = fresh_tmp(mut fe)
-    if fe.ptr_width is PtrWidth.B32 {
-        emit_ir3(mut out, fe, "  %lvs0_~n = insertvalue ~s poison, ptr ~0, 0\n  %lvs0b_~n = insertvalue ~s %lvs0_~n, i32 0, 1\n  %lvs1_~n = insertvalue ~s %lvs0b_~n, i64 ~1, 2\n  %lvs2_~n = insertvalue ~s %lvs1_~n, i64 ~2, 3\n", n, ptr, len, cap)
-    } else {
-        emit_ir3(mut out, fe, "  %lvs0_~n = insertvalue ~s poison, ptr ~0, 0\n  %lvs1_~n = insertvalue ~s %lvs0_~n, i64 ~1, 1\n  %lvs2_~n = insertvalue ~s %lvs1_~n, i64 ~2, 2\n", n, ptr, len, cap)
+    let al = if fe.ptr_width is PtrWidth.B16 { "1" } else { "8" }
+    match fe.ptr_width {
+        PtrWidth.B16 => emit_ir3(mut out, fe, "  %lvs0_~n = insertvalue ~s poison, ptr ~0, 0\n  %lvs0a_~n = insertvalue ~s %lvs0_~n, i16 0, 1\n  %lvs0b_~n = insertvalue ~s %lvs0a_~n, i32 0, 2\n  %lvs1_~n = insertvalue ~s %lvs0b_~n, i64 ~1, 3\n  %lvs2_~n = insertvalue ~s %lvs1_~n, i64 ~2, 4\n", n, ptr, len, cap)
+        PtrWidth.B32 => emit_ir3(mut out, fe, "  %lvs0_~n = insertvalue ~s poison, ptr ~0, 0\n  %lvs0b_~n = insertvalue ~s %lvs0_~n, i32 0, 1\n  %lvs1_~n = insertvalue ~s %lvs0b_~n, i64 ~1, 2\n  %lvs2_~n = insertvalue ~s %lvs1_~n, i64 ~2, 3\n", n, ptr, len, cap)
+        PtrWidth.B64 => emit_ir3(mut out, fe, "  %lvs0_~n = insertvalue ~s poison, ptr ~0, 0\n  %lvs1_~n = insertvalue ~s %lvs0_~n, i64 ~1, 1\n  %lvs2_~n = insertvalue ~s %lvs1_~n, i64 ~2, 2\n", n, ptr, len, cap)
     }
-    emit_ir1(mut out, fe, "  store ~s %lvs2_~n, ptr ~0, align 8\n", n, ir_id("%areg_", dst.to_u64()))
+    emit_ir1(mut out, fe, "  store ~s %lvs2_~n, ptr ~0, align ${al}\n", n, ir_id("%areg_", dst.to_u64()))
 }
 
 pub fn push_view_str_as_owned(mut out: str, mut fe: FnEmitter, dst: u32, ptr: str, len: str) {

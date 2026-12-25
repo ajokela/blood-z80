@@ -151,17 +151,21 @@ priv const BASE_DECL_STRTOD: str = base_c_decl_line("strtod", PtrWidth.B64)
 priv const BASE_DECL_DPRINTF: str = base_c_decl_line("dprintf", PtrWidth.B64)
 priv const BASE_DECL_DUP2: str = base_c_decl_line("dup2", PtrWidth.B64)
 priv const BASE_DECL_FFLUSH: str = base_c_decl_line("fflush", PtrWidth.B64)
+priv const BASE_DECL_MEMCMP_B16: str = base_c_decl_line("memcmp", PtrWidth.B16)
 priv const BASE_DECL_MEMCMP_B32: str = base_c_decl_line("memcmp", PtrWidth.B32)
 priv const BASE_DECL_MEMCMP_B64: str = base_c_decl_line("memcmp", PtrWidth.B64)
+priv const BASE_DECL_POSIX_MEMALIGN_B16: str = base_c_decl_line("posix_memalign", PtrWidth.B16)
 priv const BASE_DECL_POSIX_MEMALIGN_B32: str = base_c_decl_line("posix_memalign", PtrWidth.B32)
 priv const BASE_DECL_POSIX_MEMALIGN_B64: str = base_c_decl_line("posix_memalign", PtrWidth.B64)
 priv const BASE_DECL_PRINTF: str = base_c_decl_line("printf", PtrWidth.B64)
+priv const BASE_DECL_STRCMP_B16: str = base_c_decl_line("strcmp", PtrWidth.B16)
 priv const BASE_DECL_STRCMP: str = base_c_decl_line("strcmp", PtrWidth.B64)
 priv const BASE_DECL_CTLZ_I64: str = "${DECL_CTLZ_I64}\n"
 priv const BASE_DECL_UADD_SAT_I64: str = "${DECL_UADD_SAT_I64}\n"
 priv const BASE_DECL_UMIN_I64: str = "${DECL_UMIN_I64}\n"
 priv const BASE_DECL_STRTOLL: str = base_c_decl_line("strtoll", PtrWidth.B64)
 priv const BASE_DECL_STRTOULL: str = base_c_decl_line("strtoull", PtrWidth.B64)
+priv const BASE_DECL_MALLOC_B16: str = base_c_decl_line("malloc", PtrWidth.B16)
 priv const BASE_DECL_MALLOC_B32: str = base_c_decl_line("malloc", PtrWidth.B32)
 priv const BASE_DECL_MALLOC_B64: str = base_c_decl_line("malloc", PtrWidth.B64)
 priv const BASE_DECL_TLS_ADDR: str = "${DECL_TLS_ADDR}\n"
@@ -180,26 +184,34 @@ priv const BASE_DECL_UMUL_OVF_I64: str = "${DECL_UMUL_OVF_I64}\n"
 /// Pre-baked `const` lines avoid const-array retains and 23 per-unit string allocations.
 pub fn base_unit_c_decls_for(target: LlvmTarget) -> Vec<EmitRow> {
     let win = target_is_windows(target)
-    let is_b32 = target_ptr_width(target) is PtrWidth.B32
+    let pw = target_ptr_width(target)
     let out: Vec<EmitRow> = Vec.with_capacity(if win { 20u64 } else { 23u64 })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@strtod", text: BASE_DECL_STRTOD })
+    if pw is PtrWidth.B16 {
+        out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@memcmp", text: BASE_DECL_MEMCMP_B16 })
+        out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@strcmp", text: BASE_DECL_STRCMP_B16 })
+    }
     if !win {
         out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@dprintf", text: BASE_DECL_DPRINTF })
         out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@dup2", text: BASE_DECL_DUP2 })
     }
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@fflush", text: BASE_DECL_FFLUSH })
-    out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@memcmp", text: if is_b32 { BASE_DECL_MEMCMP_B32 } else { BASE_DECL_MEMCMP_B64 } })
+    if !(pw is PtrWidth.B16) {
+        out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@memcmp", text: if pw is PtrWidth.B32 { BASE_DECL_MEMCMP_B32 } else { BASE_DECL_MEMCMP_B64 } })
+    }
     if !win {
-        out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@posix_memalign", text: if is_b32 { BASE_DECL_POSIX_MEMALIGN_B32 } else { BASE_DECL_POSIX_MEMALIGN_B64 } })
+        out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@posix_memalign", text: match pw { PtrWidth.B16 => BASE_DECL_POSIX_MEMALIGN_B16, PtrWidth.B32 => BASE_DECL_POSIX_MEMALIGN_B32, PtrWidth.B64 => BASE_DECL_POSIX_MEMALIGN_B64 } })
     }
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@printf", text: BASE_DECL_PRINTF })
-    out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@strcmp", text: BASE_DECL_STRCMP })
+    if !(pw is PtrWidth.B16) {
+        out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@strcmp", text: BASE_DECL_STRCMP })
+    }
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@llvm.ctlz.i64", text: BASE_DECL_CTLZ_I64 })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@llvm.uadd.sat.i64", text: BASE_DECL_UADD_SAT_I64 })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@llvm.umin.i64", text: BASE_DECL_UMIN_I64 })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@strtoll", text: BASE_DECL_STRTOLL })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@strtoull", text: BASE_DECL_STRTOULL })
-    out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@malloc", text: if is_b32 { BASE_DECL_MALLOC_B32 } else { BASE_DECL_MALLOC_B64 } })
+    out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@malloc", text: match pw { PtrWidth.B16 => BASE_DECL_MALLOC_B16, PtrWidth.B32 => BASE_DECL_MALLOC_B32, PtrWidth.B64 => BASE_DECL_MALLOC_B64 } })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@llvm.threadlocal.address.p0", text: BASE_DECL_TLS_ADDR })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@_exit", text: BASE_DECL_EXIT })
     out.push(EmitRow { kind: RowKind.Declare { kind: DeclKind.RuntimeFn }, key: "@free", text: BASE_DECL_FREE })

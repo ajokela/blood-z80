@@ -56,7 +56,7 @@ priv fn entry_test_done_open_flags(target: LlvmTarget) -> Option<i32> {
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .X86_64))
         .Aarch64Linux | .Aarch64Android =>
             .Some(std.os.O_WRONLY | LINUX_O_CREAT | LINUX_O_EXCL | LINUX_O_CLOEXEC | std.os.o_nofollow_for(true, .Aarch64))
-        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi => .None
+        .X86_64Windows | .Aarch64Windows | .Wasm32Unknown | .Wasm32Wasi | .Z80Unknown => .None
     }
 }
 
@@ -803,26 +803,30 @@ priv fn push_entry_arena_setup(mut out: str, mut traps: TrapSiteTable, oom_blame
         // Anonymous `mmap` pages arrive zero-filled, so skip touching the trailing chain tail.
         out.push("  %ab_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)\n  %ab_wm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %cap_v = load i64, ptr @__blood_arena_cap, align 8\n  %has_cap = icmp uge i64 %cap_v, ${std.rt.ARENA_TAIL_BYTES}\n  br i1 %has_cap, label %arena_alloc, label %arena_done\narena_alloc:\n  %ab_ovf = icmp ugt i64 %cap_v, ${max_cap}\n  br i1 %ab_ovf, label %arena_fail, label %arena_map\narena_map:\n  %ab_tot = add nuw i64 %cap_v, ${ARENA_MMAP_HDR_BYTES}\n  %ab_raw_i = call i64 @mmap(i64 0, i64 %ab_tot, i32 ${ARENA_MMAP_PROT_RW}, i32 ${ARENA_MMAP_FLAGS_LINUX}, i32 -1, i64 0)\n  %ma_bad_hi = icmp eq i64 %ab_raw_i, -1\n  %ma_bad_lo = icmp eq i64 %ab_raw_i, 0\n  %ma_bad = or i1 %ma_bad_hi, %ma_bad_lo\n  br i1 %ma_bad, label %arena_fail, label %arena_ok\narena_fail:\n  call void @__blood_trap_arena_out_of_memory(ptr $site) #1\n  unreachable\narena_ok:\n  %ab_raw = inttoptr i64 %ab_raw_i to ptr\n  store i64 %ab_tot, ptr %ab_raw, align 8\n  %ab_new = getelementptr inbounds i8, ptr %ab_raw, i64 ${ARENA_MMAP_HDR_BYTES}\n  store ptr %ab_new, ptr %ab_base_p, align 8\n  store i64 0, ptr %ab_wm_p, align 8\n  br label %arena_done\narena_done:\n")
     } else {
-        let pal = ptr_bytes(target_ptr_width(target))
-        let pm_call: str = if pal == 4 {
-            "  %cap_hi = icmp ugt i64 %cap_v, 2147483647\n  br i1 %cap_hi, label %arena_fail, label %arena_pm\narena_pm:\n  %cap_sz = trunc i64 %cap_v to i32\n  %ma_rc = call i32 @posix_memalign(ptr nonnull %ab_slot, i32 64, i32 %cap_sz)\n"
-        } else {
-            "  %ma_rc = call i32 @posix_memalign(ptr nonnull %ab_slot, i64 64, i64 %cap_v)\n"
+        let pw = target_ptr_width(target)
+        let pal = ptr_align(pw)
+        let wal: u64 = if pw is PtrWidth.B16 { 1u64 } else { 8u64 }
+        let pm_call: str = match pw {
+            PtrWidth.B16 => "  %cap_hi = icmp ugt i64 %cap_v, 32767\n  br i1 %cap_hi, label %arena_fail, label %arena_pm\narena_pm:\n  %cap_sz = trunc i64 %cap_v to i16\n  %ma_rc = call i32 @posix_memalign(ptr nonnull %ab_slot, i16 1, i16 %cap_sz)\n"
+            PtrWidth.B32 => "  %cap_hi = icmp ugt i64 %cap_v, 2147483647\n  br i1 %cap_hi, label %arena_fail, label %arena_pm\narena_pm:\n  %cap_sz = trunc i64 %cap_v to i32\n  %ma_rc = call i32 @posix_memalign(ptr nonnull %ab_slot, i32 64, i32 %cap_sz)\n"
+            PtrWidth.B64 => "  %ma_rc = call i32 @posix_memalign(ptr nonnull %ab_slot, i64 64, i64 %cap_v)\n"
         }
-        out.push("  %ab_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)\n  %ab_wm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %cap_v = load i64, ptr @__blood_arena_cap, align 8\n  %has_cap = icmp uge i64 %cap_v, ${std.rt.ARENA_TAIL_BYTES}\n  br i1 %has_cap, label %arena_alloc, label %arena_done\narena_alloc:\n${pm_call}  %ma_ok = icmp eq i32 %ma_rc, 0\n  br i1 %ma_ok, label %arena_ok, label %arena_fail\narena_fail:\n  call void @__blood_trap_arena_out_of_memory(ptr $site) #1\n  unreachable\narena_ok:\n  %ab_new = load ptr, ptr %ab_slot, align $pal\n  %ab_t16 = sub i64 %cap_v, 16\n  %ab_tail = getelementptr inbounds i8, ptr %ab_new, i64 %ab_t16\n  store i64 0, ptr %ab_tail, align 8\n  %ab_t8 = sub i64 %cap_v, 8\n  %ab_tail8 = getelementptr inbounds i8, ptr %ab_new, i64 %ab_t8\n  store i64 0, ptr %ab_tail8, align 8\n  store ptr %ab_new, ptr %ab_base_p, align $pal\n  store i64 0, ptr %ab_wm_p, align 8\n  br label %arena_done\narena_done:\n")
+        out.push("  %ab_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)\n  %ab_wm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %cap_v = load i64, ptr @__blood_arena_cap, align $wal\n  %has_cap = icmp uge i64 %cap_v, ${std.rt.ARENA_TAIL_BYTES}\n  br i1 %has_cap, label %arena_alloc, label %arena_done\narena_alloc:\n${pm_call}  %ma_ok = icmp eq i32 %ma_rc, 0\n  br i1 %ma_ok, label %arena_ok, label %arena_fail\narena_fail:\n  call void @__blood_trap_arena_out_of_memory(ptr $site) #1\n  unreachable\narena_ok:\n  %ab_new = load ptr, ptr %ab_slot, align $pal\n  %ab_t16 = sub i64 %cap_v, 16\n  %ab_tail = getelementptr inbounds i8, ptr %ab_new, i64 %ab_t16\n  store i64 0, ptr %ab_tail, align $wal\n  %ab_t8 = sub i64 %cap_v, 8\n  %ab_tail8 = getelementptr inbounds i8, ptr %ab_new, i64 %ab_t8\n  store i64 0, ptr %ab_tail8, align $wal\n  store ptr %ab_new, ptr %ab_base_p, align $pal\n  store i64 0, ptr %ab_wm_p, align $wal\n  br label %arena_done\narena_done:\n")
     }
 }
 
 /// An unadopted arena starts at the empty sentinel: a null base and zero watermark.
 /// The existing `base == 0` slow path adopts on first use without adding a fast-path branch.
-priv fn push_entry_arena_lazy(mut out: str, pal: u64) {
-    out.push("  %ab_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)\n  %ab_wm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  store ptr null, ptr %ab_base_p, align $pal\n  store i64 0, ptr %ab_wm_p, align 8\n")
+priv fn push_entry_arena_lazy(mut out: str, pal: u64, wal: u64) {
+    out.push("  %ab_base_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)\n  %ab_wm_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  store ptr null, ptr %ab_base_p, align $pal\n  store i64 0, ptr %ab_wm_p, align $wal\n")
 }
 
 priv fn push_entry_main_tail(mut out: str, ec: str, arena: EntryArena, arena_sym: Option<UnitSym>, buf_flush: Option<UnitSym>, test_done: EntryTestDone, target: LlvmTarget) {
-    out.push("  %fl = call i32 @fflush(ptr null)\n")
+    if !target_is_z80(target) {
+        out.push("  %fl = call i32 @fflush(ptr null)\n")
+    }
     if arena is EntryArena.Used {
-        let pal = ptr_bytes(target_ptr_width(target))
+        let pal = ptr_align(target_ptr_width(target))
         let free_ir: str = arena_block_free_ir("%ab_exit", target)
         out.push("  %ab_exit_p = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_base)\n  %ab_exit = load ptr, ptr %ab_exit_p, align $pal\n  %ab_owned = icmp ne ptr %ab_exit, null\n  br i1 %ab_owned, label %arena_owned, label %arena_exit_done\narena_owned:\n")
         out.push("  call void @__blood_arena_restore(i64 0)\n")
@@ -844,7 +848,8 @@ priv fn push_entry_main_tail(mut out: str, ec: str, arena: EntryArena, arena_sym
     out.push("  ret i32 $ec\n}\n")
 }
 
-priv fn entry_emit_program_call(mut out: str, entry_sym: UnitSym, ret: EntryProgramRet, caller_site: EntryCallerSite, res: str) -> str fails { BodyGap } {
+priv fn entry_emit_program_call(mut out: str, entry_sym: UnitSym, ret: EntryProgramRet, caller_site: EntryCallerSite, res: str, pw: PtrWidth) -> str fails { BodyGap } {
+    let wal: u64 = if pw is PtrWidth.B16 { 1u64 } else { 8u64 }
     let call_parts: Vec<str> = Vec.new()
     if ret is EntryProgramRet.Fallible { support } && support.result is EntryTestResult.FallibleSret { enum_ty, align, .. } {
         call_parts.push(render_sret_arg(enum_ty, align, SretAccess.Blood, res))
@@ -872,27 +877,27 @@ priv fn entry_emit_program_call(mut out: str, entry_sym: UnitSym, ret: EntryProg
                 }
                 EntryTestResult.FallibleScalar { tag } => {
                     let lty = llvm_scalar(tag)
-                    let al = scalar_layout(tag).align
+                    let al = scalar_layout_for(tag, pw).align
                     out.push("  %main_ret = call fastcc $lty ${entry_sym.raw}($args)\n  store $lty %main_ret, ptr $res, align $al\n")
                     out.push("  %fs_tag = load $lty, ptr $res, align $al\n  %fs_ok = icmp eq $lty %fs_tag, 0\n  br i1 %fs_ok, label %fs_success, label %fs_failed\nfs_failed:\n  call void ${support.fail_exit_sym.raw}(ptr $res) #1\n  unreachable\nfs_success:\n")
                     false
                 }
                 EntryTestResult.FallibleCoerced { tag, enum_ty, ok_offset } => {
                     let lty = llvm_scalar(tag)
-                    let al = scalar_layout(tag).align
-                    out.push("  %main_ret = call fastcc ${WORD_PAIR_TY} ${entry_sym.raw}($args)\n  store ${WORD_PAIR_TY} %main_ret, ptr $res, align 8\n")
+                    let al = scalar_layout_for(tag, pw).align
+                    out.push("  %main_ret = call fastcc ${WORD_PAIR_TY} ${entry_sym.raw}($args)\n  store ${WORD_PAIR_TY} %main_ret, ptr $res, align $wal\n")
                     out.push("  %fs_tagp = getelementptr inbounds $enum_ty, ptr $res, i64 0, i32 0\n  %fs_tag = load $lty, ptr %fs_tagp, align $al\n  %fs_pay = getelementptr inbounds i8, ptr $res, i64 $ok_offset\n  %fs_ok = icmp eq $lty %fs_tag, 0\n  br i1 %fs_ok, label %fs_success, label %fs_failed\nfs_failed:\n  call void ${support.fail_exit_sym.raw}(ptr $res) #1\n  unreachable\nfs_success:\n")
                     true
                 }
                 EntryTestResult.FallibleSret { tag, enum_ty, size: _, align: _, ok_offset } => {
                     let lty = llvm_scalar(tag)
-                    let al = scalar_layout(tag).align
+                    let al = scalar_layout_for(tag, pw).align
                     out.push("  call fastcc void ${entry_sym.raw}($args)\n")
                     out.push("  %fs_tagp = getelementptr inbounds $enum_ty, ptr $res, i64 0, i32 0\n  %fs_tag = load $lty, ptr %fs_tagp, align $al\n  %fs_pay = getelementptr inbounds i8, ptr $res, i64 $ok_offset\n  %fs_ok = icmp eq $lty %fs_tag, 0\n  br i1 %fs_ok, label %fs_success, label %fs_failed\nfs_failed:\n  call void ${support.fail_exit_sym.raw}(ptr $res) #1\n  unreachable\nfs_success:\n")
                     true
                 }
                 EntryTestResult.FallibleNiche { tag, words } => {
-                    out.push("  %main_ret = call fastcc $words ${entry_sym.raw}($args)\n  store $words %main_ret, ptr $res, align 8\n")
+                    out.push("  %main_ret = call fastcc $words ${entry_sym.raw}($args)\n  store $words %main_ret, ptr $res, align $wal\n")
                     push_niche_tag_text(mut out, tag, res, "fs", "%fs_tag")
                     out.push("  %fs_ok = icmp eq ${llvm_scalar(tag.logical)} %fs_tag, 0\n  br i1 %fs_ok, label %fs_success, label %fs_failed\nfs_failed:\n  call void ${support.fail_exit_sym.raw}(ptr $res) #1\n  unreachable\nfs_success:\n")
                     true
@@ -964,7 +969,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
     let win = target_is_windows(target)
     let out: str = "define i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\nentry:\n"
     let frame_bytes: u64 = 0u64
-    let frame_align: u64 = 16u64
+    let frame_align: u64 = if target_is_z80(target) { 1u64 } else { 16u64 }
     if win {
         fn_frame_charge(mut frame_bytes, mut frame_align, 4u64, 4u64, "program entry")?
         out.push("  %win_sg = alloca i32, align 4\n")
@@ -974,13 +979,17 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
         }
         out.push("  %win_em = call i32 @SetErrorMode(i32 3)\n  store i32 32768, ptr %win_sg, align 4\n  %win_sgr = call i32 @SetThreadStackGuarantee(ptr nonnull %win_sg)\n  %win_m0 = call i32 @_setmode(i32 0, i32 32768)\n  %win_m1 = call i32 @_setmode(i32 1, i32 32768)\n  %win_m2 = call i32 @_setmode(i32 2, i32 32768)\n")
     }
-    let pal = ptr_bytes(target_ptr_width(target))
+    let pw = target_ptr_width(target)
+    let psize = ptr_bytes(pw)
+    let pal = ptr_align(pw)
+    let wal: u64 = if pw is PtrWidth.B16 { 1u64 } else { 8u64 }
+    let i32_al: u64 = if pw is PtrWidth.B16 { 1u64 } else { 4u64 }
     if !win && !target_uses_mmap_arena(target) && spec.arena is EntryArena.Used && spec.arena_pre_adopt {
-        fn_frame_charge(mut frame_bytes, mut frame_align, pal, pal, "program entry")?
+        fn_frame_charge(mut frame_bytes, mut frame_align, psize, pal, "program entry")?
         out.push("  %ab_slot = alloca ptr, align $pal\n")
     }
     if spec.process is EntryProcess.Used {
-        out.push("  store i32 %argc, ptr @__blood_argc, align 4\n  store ptr %argv, ptr @__blood_argv, align $pal\n")
+        out.push("  store i32 %argc, ptr @__blood_argc, align $i32_al\n  store ptr %argv, ptr @__blood_argv, align $pal\n")
         if win { out.push("  store ptr %envp, ptr @__blood_environ, align $pal\n") }
     }
     let nparams: u64 = match spec.kind {
@@ -989,7 +998,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
     }
     let has_range = spec.kind is EntryIrKind.TestBatch { .. } && nparams >= 2
     let has_batch = spec.kind is EntryIrKind.TestBatch { .. }
-    let test_done: EntryTestDone = if has_batch && !target_is_wasm(target) { .Emit } else { .Off }
+    let test_done: EntryTestDone = if has_batch && !target_is_wasm(target) && !target_is_z80(target) { .Emit } else { .Off }
     let has_prop: bool = spec.prop_rt is Option.Some
     if has_batch {
         fn_frame_charge(mut frame_bytes, mut frame_align, 1u64, 1u64, "program entry")?
@@ -1016,14 +1025,14 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
     let res: str = match spec.kind {
         EntryIrKind.Program { ret: EntryProgramRet.Fallible { support }, .. } => match support.result {
             EntryTestResult.FallibleScalar { tag } => {
-                let sl = scalar_layout(tag)
+                let sl = scalar_layout_for(tag, pw)
                 fn_frame_charge(mut frame_bytes, mut frame_align, sl.size, sl.align, "program entry")?
                 out.push("  %main_res_slot = alloca ${llvm_scalar(tag)}, align ${sl.align}\n")
                 "%main_res_slot"
             }
             EntryTestResult.FallibleCoerced { .. } => {
-                fn_frame_charge(mut frame_bytes, mut frame_align, 16u64, 8u64, "program entry")?
-                out.push("  %main_res_slot = alloca ${WORD_PAIR_TY}, align 8\n")
+                fn_frame_charge(mut frame_bytes, mut frame_align, 16u64, wal, "program entry")?
+                out.push("  %main_res_slot = alloca ${WORD_PAIR_TY}, align $wal\n")
                 "%main_res_slot"
             }
             EntryTestResult.FallibleSret { tag: _, enum_ty, size, align, .. } => {
@@ -1032,8 +1041,8 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
                 "%main_sret"
             }
             EntryTestResult.FallibleNiche { tag: _, words } => {
-                fn_frame_charge(mut frame_bytes, mut frame_align, REG_AGGREGATE_BYTES, 8u64, "program entry")?
-                out.push("  %main_res_slot = alloca $words, align 8\n")
+                fn_frame_charge(mut frame_bytes, mut frame_align, REG_AGGREGATE_BYTES, wal, "program entry")?
+                out.push("  %main_res_slot = alloca $words, align $wal\n")
                 "%main_res_slot"
             }
             EntryTestResult.Unit => {
@@ -1094,7 +1103,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
         EntryIrKind.TestBatch { dispatch_blame, .. } => dispatch_blame.raw.clone()
     }
     if spec.arena is EntryArena.Used {
-        if spec.arena_pre_adopt { push_entry_arena_setup(mut out, mut traps, oom_blame, target) } else { push_entry_arena_lazy(mut out, pal) }
+        if spec.arena_pre_adopt { push_entry_arena_setup(mut out, mut traps, oom_blame, target) } else { push_entry_arena_lazy(mut out, pal, wal) }
     }
     if spec.const_trap is Option.Some(ct) {
         let kind = trap_name(ct.kind)
@@ -1103,7 +1112,7 @@ priv fn entry_emit_main(spec: EntryIrSpec, target: LlvmTarget, buf_flush: Option
     }
     let ec: str = match spec.kind {
         EntryIrKind.Program { entry_sym, entry_blame: _, ret, caller_site } => {
-            entry_emit_program_call(mut out, entry_sym, ret, caller_site, res)?
+            entry_emit_program_call(mut out, entry_sym, ret, caller_site, res, pw)?
         }
         EntryIrKind.TestBatch { dispatch_sym, .. } => {
             if has_prop {
@@ -1190,7 +1199,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
             text
         }
     }
-    let buf_flush = if target_is_wasm(target) { Option<UnitSym>.None } else { spec.buf_flush_sym }
+    let buf_flush = if target_is_wasm(target) || target_is_z80(target) { Option<UnitSym>.None } else { spec.buf_flush_sym }
     let main_ir = entry_emit_main(spec, target, buf_flush, mut traps)?
     let meta = match spec.kind {
         EntryIrKind.Program { ret: EntryProgramRet.Fallible { support }, .. } => support.meta.clone()
@@ -1201,7 +1210,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
     }
     let out: str = "source_filename = \"blood\"\ntarget datalayout = \"${shard_layout(target)}\"\ntarget triple = \"${spec.target}\"\n"
     push_tracked_rt_decls(mut out, spec.rt_decls, meta, target_ptr_width(target))?
-    if spec.kind is .TestBatch && !target_is_wasm(target) {
+    if spec.kind is .TestBatch && !target_is_wasm(target) && !target_is_z80(target) {
         if missing_test_skip_hook_decl(spec.rt_decls, spec.rt_mode, target) is .Some(line) {
             out.push("${line}\n")
         }
@@ -1222,7 +1231,7 @@ priv fn emit_entry_ir_direct(spec: EntryIrSpec) -> UnitEmission fails { BodyGap 
         let arena_syms: Vec<str> = if spec.arena_pre_adopt { ["mmap", "munmap"] } else { ["munmap"] }
         push_c_decls_for(mut decls, arena_syms, target_ptr_width(target))
     }
-    let has_test_done = spec.kind is .TestBatch && !target_is_wasm(target)
+    let has_test_done = spec.kind is .TestBatch && !target_is_wasm(target) && !target_is_z80(target)
     if has_test_done {
         let pw = target_ptr_width(target)
         if target_is_windows(target) {

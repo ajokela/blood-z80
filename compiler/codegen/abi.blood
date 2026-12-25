@@ -9,6 +9,7 @@ pub enum CAbi {
     SysV64,
     Win64,
     Wasm32,
+    Z80,
 }
 
 /// The C ABI a target crosses calls under, projected directly from `TARGET_PROFILES`.
@@ -17,8 +18,14 @@ pub fn c_abi(t: LlvmTarget) -> CAbi {
     target_profile(t).c_abi
 }
 
-/// The pointer width a C ABI lays its records out at: 4 bytes on Wasm32, 8 bytes on 64-bit targets.
-pub fn c_abi_ptr(a: CAbi) -> PtrWidth { if a is CAbi.Wasm32 { PtrWidth.B32 } else { PtrWidth.B64 } }
+/// The pointer width a C ABI lays its records out at: 2 bytes on Z80, 4 bytes on Wasm32, 8 bytes on 64-bit targets.
+pub fn c_abi_ptr(a: CAbi) -> PtrWidth {
+    match a {
+        CAbi.Wasm32 => PtrWidth.B32
+        CAbi.Z80 => PtrWidth.B16
+        CAbi.Aapcs64 | CAbi.SysV64 | CAbi.Win64 => PtrWidth.B64
+    }
+}
 
 /// The ABI's name, for a refusal that says which convention was asked for.
 pub fn c_abi_name(a: CAbi) -> str {
@@ -27,6 +34,7 @@ pub fn c_abi_name(a: CAbi) -> str {
         CAbi.SysV64 => "SysV64"
         CAbi.Win64 => "Win64"
         CAbi.Wasm32 => "Wasm32"
+        CAbi.Z80 => "Z80"
     }
 }
 
@@ -138,6 +146,7 @@ pub enum AbiValue {
     Function,
     Handle,
     Str32,
+    Str16,
     Words { lanes: Vec<WordClass> },
 }
 
@@ -148,7 +157,11 @@ pub fn direct_value(m: BirModule, ptr: PtrWidth, ty: u32) -> Option<AbiValue> {
         BirTypeNode.Bool => AbiValue.Bool
         BirTypeNode.Scalar { scalar } => AbiValue.Scalar { scalar }
         BirTypeNode.Slice { .. } => AbiValue.Slice
-        BirTypeNode.Str => if ptr == PtrWidth.B32 { AbiValue.Str32 } else { AbiValue.Handle }
+        BirTypeNode.Str => match ptr {
+            PtrWidth.B64 => AbiValue.Handle
+            PtrWidth.B32 => AbiValue.Str32
+            PtrWidth.B16 => AbiValue.Str16
+        }
         BirTypeNode.Buf { .. } => AbiValue.Handle
         BirTypeNode.Fn { .. } | BirTypeNode.Closure { .. } => AbiValue.Function
         BirTypeNode.View { elem } | BirTypeNode.Mut { elem } => if view_is_pair(m, elem) { AbiValue.Slice } else { AbiValue.Pointer }
@@ -160,13 +173,13 @@ pub fn direct_value(m: BirModule, ptr: PtrWidth, ty: u32) -> Option<AbiValue> {
 }
 
 /// Register forms the direct 64-bit lowerers implement. Refuse FP records, half and
-/// 32-bit handles rather than loading their bytes in the wrong register file.
+/// narrow handles rather than loading their bytes in the wrong register file.
 @derive(Copy)
 pub enum RegShape { Int, Float, Words { n: u64 } }
 
 pub fn native_registers(value: AbiValue) -> Option<RegShape> {
     let shape = match value {
-        AbiValue.Scalar { scalar: BirScalar.F16 } | AbiValue.Str32 => return Option<RegShape>.None
+        AbiValue.Scalar { scalar: BirScalar.F16 } | AbiValue.Str32 | AbiValue.Str16 => return Option<RegShape>.None
         AbiValue.Scalar { scalar } => if is_float(scalar) { RegShape.Float } else { RegShape.Int }
         AbiValue.Bool | AbiValue.Pointer => RegShape.Int
         AbiValue.Slice | AbiValue.Function => RegShape.Words { n: 2 }
@@ -310,7 +323,7 @@ pub fn enum_abi_kind(m: BirModule, mut memo: AbiMemo, def: u32) -> Option<EnumAb
         }
         EnumEncoding.Fieldless => EnumAbiKind.Fieldless { tag_scalar: layout.tag }
         EnumEncoding.Tagged => {
-            let tl = scalar_layout(layout.tag)
+            let tl = scalar_layout_for(layout.tag, memo.ptr)
             if layout.payload_size == 0
                 && layout.payload_align <= tl.align
                 && size == tl.size
@@ -318,7 +331,7 @@ pub fn enum_abi_kind(m: BirModule, mut memo: AbiMemo, def: u32) -> Option<EnumAb
                 && enum_is_default_unaligned_plain(m, mut memo, def)
             {
                 EnumAbiKind.Fieldless { tag_scalar: layout.tag }
-            } else if size <= 16 { EnumAbiKind.WordPair { size, align } } else { EnumAbiKind.LargeAggregate { size, align } }
+            } else if !(memo.ptr is PtrWidth.B16) && size <= 16 { EnumAbiKind.WordPair { size, align } } else { EnumAbiKind.LargeAggregate { size, align } }
         }
         // No value of it exists: a zero-byte memory aggregate (`{}`), which no op reads a tag of.
         EnumEncoding.Uninhabited => EnumAbiKind.LargeAggregate { size, align }
@@ -447,7 +460,7 @@ pub fn register_words(m: BirModule, mut memo: AbiMemo, ty: u32) -> Option<AbiVal
     let sa: SizeAlign = type_size_align(m, mut memo, ty)
     if !fits_registers(sa.size, sa.align) { return Option<AbiValue>.None }
     if scalar_newtype(m, memo, ty, 0) is Option.Some(scalar) {
-        let sl: TypeLayout = scalar_layout(scalar)
+        let sl: TypeLayout = scalar_layout_for(scalar, memo.ptr)
         if sa.size == sl.size && sa.align == sl.align {
             return Option<AbiValue>.Some(AbiValue.Scalar { scalar })
         }
@@ -469,7 +482,11 @@ priv fn scalar_newtype(m: BirModule, memo: AbiMemo, ty: u32, depth: u32) -> Opti
         return Option<BirScalar>.None
     }
     if is_std_box_struct(s.fields, s.field_ranges, m.types) {
-        return Option<BirScalar>.Some(if memo.ptr is PtrWidth.B32 { BirScalar.U32 } else { BirScalar.U64 })
+        return Option<BirScalar>.Some(match memo.ptr {
+            PtrWidth.B64 => BirScalar.U64
+            PtrWidth.B32 => BirScalar.U32
+            PtrWidth.B16 => BirScalar.U16
+        })
     }
     let fty = s.fields[0].ty
     if fty.to_u64() >= m.types.len() { return Option<BirScalar>.None }
