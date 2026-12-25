@@ -1,0 +1,21 @@
+namespace z80input
+
+priv fn read_at(xs: [u8], idx: u64) -> u8 {
+    xs[idx]
+}
+
+/// Checks that need a value the compiler cannot know. Reads a letter and a digit from the serial port:
+/// `i3` prints the last element of a four-byte slice, and `i4` has to stop in the bounds trap.
+/// `a5` prints 250 + 5 as a `u8`, and `a6` has to stop in the overflow trap.
+pub fn main() -> u8 {
+    let arr: [u8; 4] = [10, 20, 30, 40]
+    provide { retroshield.RetroHw, retroshield.Mc6850Serial } {
+        retroshield.RetroHw.acia_init()
+        let op = retroshield.Console.getc()
+        let digit = retroshield.Console.getc() - 48u8
+        let value = if op == 105u8 { read_at(arr[0..4], digit.to_u64()) } else { 250u8 + digit }
+        retroshield.print_i32(value.to_i32())
+        retroshield.nl()
+    }
+    0u8
+}

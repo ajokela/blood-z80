@@ -1,0 +1,5 @@
+Package {
+    name: "vault"
+    entry: "vault.main"
+    deps: [Dep { name: "retroshield", allow_ffi: true }]
+}

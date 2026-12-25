@@ -1,0 +1,30 @@
+namespace z80traps
+
+priv fn bump_u8(start: u8, n: u8) -> u8 {
+    let x: u8 = start
+    let i: u8 = 0
+    while i < n {
+        x = x + 1u8
+        i += 1u8
+    }
+    x
+}
+
+pub fn overflow_main() -> u8 {
+    // 250 + 10 overflows u8 -> integer_overflow trap
+    bump_u8(250u8, 10u8)
+}
+
+priv fn read_at(xs: [u8], idx: u64) -> u8 {
+    xs[idx]
+}
+
+pub fn bounds_main() -> u8 {
+    let arr: [u8; 4] = [10, 20, 30, 40]
+    let idx: u64 = 0
+    for i in 0..5u64 {
+        idx += 1
+    }
+    // idx == 5 >= 4 -> bounds_check trap
+    read_at(arr[0..4], idx)
+}

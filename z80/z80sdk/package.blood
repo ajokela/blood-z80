@@ -1,0 +1,7 @@
+Package {
+    name: "z80sdk"
+    ffi: .Some { value: Ffi {
+        symbols: ["z80_*"]
+        common: Link { c_sources: ["z80_hal.c"] }
+    } }
+}

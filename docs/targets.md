@@ -28,6 +28,7 @@ The compiler reads every target from `TARGET_PROFILES` in
 | `watchos-arm64` | `arm64-apple-watchos26.0` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK; 26.0+ only) |
 | `watchos-sim-arm64` | `arm64-apple-watchos10.4-simulator` | `staticlib`, `ir` | Cross-compile on macOS (Xcode SDK) |
 | `android-arm64` | `aarch64-unknown-linux-android28` | `exe`, `cdylib`, `dylib`, `ir` | Cross-compile (Android NDK API 28+, no `staticlib`) |
+| `z80` | `z80-unknown-none-elf` | `exe`, `ir` | Experimental, no CI; only run in emulators. Needs `llvm-z80` ([details](../z80/README.md)) |
 
 ## Other accepted spellings
 

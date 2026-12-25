@@ -1,0 +1,59 @@
+namespace z80basic
+
+@derive(Copy)
+priv struct Point {
+    x: u8
+    y: u16
+    z: u8
+}
+
+@derive(Copy)
+priv enum Op {
+    Add(u16)
+    Sub(u16)
+    Zero
+}
+
+priv fn apply(acc: u16, op: Op) -> u16 {
+    match op {
+        Op.Add(v) => acc + v
+        Op.Sub(v) => acc - v
+        Op.Zero => 0u16
+    }
+}
+
+priv fn fib(n: u8) -> u16 {
+    let a: u16 = 0
+    let b: u16 = 1
+    let i: u8 = 0
+    while i < n {
+        let next = a + b
+        a = b
+        b = next
+        i += 1
+    }
+    a
+}
+
+priv fn sum_slice(xs: [u8]) -> u16 {
+    let total: u16 = 0
+    for i in 0..xs.len {
+        total += xs[i].to_u64().to_u16()
+    }
+    total
+}
+
+pub fn main() -> u8 {
+    // fib(10) = 55
+    let f = fib(10)
+    // Point { x: 3, y: 100, z: 7 } -> 110
+    let p = Point { x: 3, y: 100, z: 7 }
+    let psum = p.x.to_u64().to_u16() + p.y + p.z.to_u64().to_u16()
+    // apply(apply(55, Add(110)), Sub(100)) = 65
+    let acc = apply(apply(f, Op.Add(psum)), Op.Sub(100))
+    // sum_slice([1, 2, 3, 4, 5, 6]) = 21
+    let arr: [u8; 6] = [1, 2, 3, 4, 5, 6]
+    let s = sum_slice(arr[0..6])
+    // 65 + 21 = 86 (0x56)
+    (acc + s).to_u8()
+}

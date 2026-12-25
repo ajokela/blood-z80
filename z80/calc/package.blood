@@ -1,0 +1,5 @@
+Package {
+    name: "calc"
+    entry: "calc.main"
+    deps: [Dep { name: "z80sdk", allow_ffi: true }]
+}

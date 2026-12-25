@@ -1,0 +1,5 @@
+Package {
+    name: "bloodos"
+    entry: "bloodos.main"
+    deps: [Dep { name: "retroshield", allow_ffi: true }]
+}

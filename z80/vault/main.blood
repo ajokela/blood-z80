@@ -1,0 +1,241 @@
+namespace vault
+
+@derive(Copy, std.Eq)
+priv enum Room {
+    Control
+    Archive
+    PowerBay
+    VaultDoor
+    Core
+}
+
+@derive(Copy)
+priv struct GameState {
+    room: Room
+    has_fuse: bool
+    has_keycard: bool
+    power_on: bool
+    vault_open: bool
+    moves: u16
+}
+
+priv fn describe(g: GameState) needs { retroshield.Console } {
+    retroshield.nl()
+    match g.room {
+        Room.Control => {
+            retroshield.println("[Control Room]")
+            retroshield.println("CRT terminals hum softly. Exits: east (Archive), south (Power Bay), north (Vault).")
+            if !g.power_on {
+                retroshield.println("A red LED blinks: MAIN BUS POWER OFFLINE.")
+            } else {
+                retroshield.println("Green LEDs glow steadily: 5V RAIL NOMINAL.")
+            }
+        }
+        Room.Archive => {
+            retroshield.println("[Tape Archive]")
+            retroshield.println("Racks of 9-track reels line the walls. Exit: west (Control).")
+            if !g.has_fuse {
+                retroshield.println("On a workbench sits a spare 5A glass FUSE.")
+            }
+            if !g.has_keycard {
+                retroshield.println("Tucked beside a Z80 databook is a magnetic KEYCARD.")
+            }
+        }
+        Room.PowerBay => {
+            retroshield.println("[Power Bay]")
+            retroshield.println("Heavy copper busbars feed the rack. Exit: north (Control).")
+            if !g.power_on {
+                retroshield.println("The main breaker fuse holder is empty. ('use fuse')")
+            } else {
+                retroshield.println("The 5A fuse glows warmly; the transformer hums at 60 Hz.")
+            }
+        }
+        Room.VaultDoor => {
+            retroshield.println("[Silicon Vault Airlock]")
+            retroshield.println("A brushed-steel blast door blocks the north passage. Exit: south (Control).")
+            if !g.power_on {
+                retroshield.println("The card reader is dark. It needs power.")
+            } else if !g.vault_open {
+                retroshield.println("The card reader blinks amber: INSERT KEYCARD. ('use keycard')")
+            } else {
+                retroshield.println("The airlock stands open! Exit: north (Core).")
+            }
+        }
+        Room.Core => {
+            retroshield.println("[Z80 Mainframe Core]")
+            retroshield.println("Under glass sits a gold-capped 1976 Zilog Z80 running Blood natively!")
+            retroshield.Console.puts("*** YOU UNLOCKED THE SILICON VAULT IN ")
+            retroshield.print_u16(g.moves)
+            retroshield.println(" MOVES! ***")
+        }
+    }
+}
+
+priv fn room_to_byte(r: Room) -> u8 {
+    match r {
+        Room.Control => 0u8
+        Room.Archive => 1u8
+        Room.PowerBay => 2u8
+        Room.VaultDoor => 3u8
+        Room.Core => 4u8
+    }
+}
+
+priv fn byte_to_room(b: u8) -> Room {
+    if b == 1u8 { Room.Archive }
+    else if b == 2u8 { Room.PowerBay }
+    else if b == 3u8 { Room.VaultDoor }
+    else if b == 4u8 { Room.Core }
+    else { Room.Control }
+}
+
+priv fn save_game(g: GameState) needs { retroshield.Console, retroshield.Storage } {
+    let fname: [u8; 8] = [118, 97, 117, 108, 116, 46, 115, 97] // "vault.sa"
+    let flags: u8 = (if g.has_fuse { 1u8 } else { 0u8 })
+        | (if g.has_keycard { 2u8 } else { 0u8 })
+        | (if g.power_on { 4u8 } else { 0u8 })
+        | (if g.vault_open { 8u8 } else { 0u8 })
+    let data: [u8; 4] = [room_to_byte(g.room), flags, (g.moves & 255u16).to_u8(), (g.moves >> 8u16).to_u8()]
+    try {
+        retroshield.Storage.write_file(fname[0..8], data[0..4])?
+        retroshield.println("Game saved to SD card (vault.sa).")
+    } catch {
+        _ => retroshield.println("SD save failed.")
+    }
+}
+
+priv fn load_game(mut g: GameState) needs { retroshield.Console, retroshield.Storage } {
+    let fname: [u8; 8] = [118, 97, 117, 108, 116, 46, 115, 97]
+    let data: [u8; 8] = [0u8; 8]
+    try {
+        let got = retroshield.Storage.read_file(fname[0..8], mut data[0..8])?
+        if got < 4u64 {
+            retroshield.println("Corrupt save file.")
+            return
+        }
+        g.room = byte_to_room(data[0])
+        g.has_fuse = (data[1] & 1u8) != 0u8
+        g.has_keycard = (data[1] & 2u8) != 0u8
+        g.power_on = (data[1] & 4u8) != 0u8
+        g.vault_open = (data[1] & 8u8) != 0u8
+        g.moves = data[2].to_u16() | (data[3].to_u16() << 8u16)
+        retroshield.println("Loaded saved game from SD card.")
+        describe(g)
+    } catch {
+        _ => retroshield.println("No save file found on SD card.")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { retroshield.RetroHw, retroshield.Mc6850Serial, retroshield.RetroSd } {
+        retroshield.RetroHw.acia_init()
+        retroshield.println("============================================")
+        retroshield.println("  THE SILICON VAULT - Blood on RetroShield")
+        retroshield.println("  Commands: n/s/e/w, look, inv, take <item>,")
+        retroshield.println("            use <item>, save, load, quit")
+        retroshield.println("============================================")
+
+        let g = GameState {
+            room: Room.Control,
+            has_fuse: false,
+            has_keycard: false,
+            power_on: false,
+            vault_open: false,
+            moves: 0u16,
+        }
+        describe(g)
+
+        let line: [u8; 64] = [0u8; 64]
+        loop {
+            retroshield.Console.puts("> ")
+            let n = retroshield.read_line(mut line[0..64], true)
+            if n == 0u64 { continue }
+            let cmd = line[0..n]
+
+            if retroshield.bytes_eq_str(cmd, "quit") || retroshield.bytes_eq_str(cmd, "q") {
+                retroshield.println("Shutting down terminal.")
+                return 0u8
+            } else if retroshield.bytes_eq_str(cmd, "look") || retroshield.bytes_eq_str(cmd, "l") {
+                describe(g)
+            } else if retroshield.bytes_eq_str(cmd, "inv") || retroshield.bytes_eq_str(cmd, "i") {
+                retroshield.Console.puts("Carrying:")
+                if !g.has_fuse && !g.has_keycard {
+                    retroshield.println(" nothing")
+                } else {
+                    if g.has_fuse { retroshield.Console.puts(" [5A fuse]") }
+                    if g.has_keycard { retroshield.Console.puts(" [keycard]") }
+                    retroshield.nl()
+                }
+            } else if retroshield.bytes_eq_str(cmd, "save") {
+                save_game(g)
+            } else if retroshield.bytes_eq_str(cmd, "load") {
+                load_game(mut g)
+            } else if retroshield.bytes_eq_str(cmd, "e") || retroshield.bytes_eq_str(cmd, "east") {
+                if g.room == Room.Control { g.room = Room.Archive; g.moves += 1u16; describe(g) }
+                else { retroshield.println("You can't go east.") }
+            } else if retroshield.bytes_eq_str(cmd, "w") || retroshield.bytes_eq_str(cmd, "west") {
+                if g.room == Room.Archive { g.room = Room.Control; g.moves += 1u16; describe(g) }
+                else { retroshield.println("You can't go west.") }
+            } else if retroshield.bytes_eq_str(cmd, "s") || retroshield.bytes_eq_str(cmd, "south") {
+                if g.room == Room.Control { g.room = Room.PowerBay; g.moves += 1u16; describe(g) }
+                else if g.room == Room.VaultDoor { g.room = Room.Control; g.moves += 1u16; describe(g) }
+                else if g.room == Room.Core { g.room = Room.VaultDoor; g.moves += 1u16; describe(g) }
+                else { retroshield.println("You can't go south.") }
+            } else if retroshield.bytes_eq_str(cmd, "n") || retroshield.bytes_eq_str(cmd, "north") {
+                if g.room == Room.Control { g.room = Room.VaultDoor; g.moves += 1u16; describe(g) }
+                else if g.room == Room.PowerBay { g.room = Room.Control; g.moves += 1u16; describe(g) }
+                else if g.room == Room.VaultDoor {
+                    if g.vault_open {
+                        g.room = Room.Core
+                        g.moves += 1u16
+                        describe(g)
+                        return 0u8
+                    } else {
+                        retroshield.println("The blast door is locked.")
+                    }
+                } else {
+                    retroshield.println("You can't go north.")
+                }
+            } else if retroshield.bytes_eq_str(cmd, "take fuse") {
+                if g.room == Room.Archive && !g.has_fuse {
+                    g.has_fuse = true
+                    g.moves += 1u16
+                    retroshield.println("Taken: 5A glass fuse.")
+                } else {
+                    retroshield.println("There is no fuse here.")
+                }
+            } else if retroshield.bytes_eq_str(cmd, "take keycard") {
+                if g.room == Room.Archive && !g.has_keycard {
+                    g.has_keycard = true
+                    g.moves += 1u16
+                    retroshield.println("Taken: magnetic keycard.")
+                } else {
+                    retroshield.println("There is no keycard here.")
+                }
+            } else if retroshield.bytes_eq_str(cmd, "use fuse") {
+                if g.room == Room.PowerBay && g.has_fuse && !g.power_on {
+                    g.power_on = true
+                    g.has_fuse = false
+                    g.moves += 1u16
+                    retroshield.println("CLUNK! Relays latch across the facility. Main 5V power restored!")
+                } else {
+                    retroshield.println("You can't use a fuse here.")
+                }
+            } else if retroshield.bytes_eq_str(cmd, "use keycard") {
+                if g.room == Room.VaultDoor && g.has_keycard {
+                    if !g.power_on {
+                        retroshield.println("The reader has no power.")
+                    } else {
+                        g.vault_open = true
+                        g.moves += 1u16
+                        retroshield.println("BEEP! Green light. The vault blast door slides open to the north!")
+                    }
+                } else {
+                    retroshield.println("You can't use a keycard here.")
+                }
+            } else {
+                retroshield.println("Unknown command. Try: n, s, e, w, look, inv, take fuse, take keycard, use fuse, use keycard, save, load, quit.")
+            }
+        }
+    }
+}

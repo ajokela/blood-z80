@@ -1,0 +1,250 @@
+namespace retroshield
+
+/// Low-level RetroShield Z80 hardware FFI (MC6850 ACIA, SD card, memory dump, peek).
+pub extern service RetroHw {
+    fn acia_init() = "rs_acia_init"
+    fn putc(b: u8) = "rs_putc"
+    fn write(xs: [u8]) = "rs_write"
+    fn rx_ready() -> u8 = "rs_rx_ready"
+    fn getc() -> u8 = "rs_getc"
+    fn sd_cmd(cmd: u8) = "rs_sd_cmd"
+    fn sd_status() -> u8 = "rs_sd_status"
+    fn sd_read() -> u8 = "rs_sd_read"
+    fn sd_write(b: u8) = "rs_sd_write"
+    fn sd_fname(b: u8) = "rs_sd_fname"
+    fn mem_dump(addr: u16, len: u16) = "rs_mem_dump"
+    fn peek(addr: u16) -> u8 = "rs_peek"
+}
+
+/// Interactive bidirectional serial console capability.
+pub service Console {
+    fn putc(b: u8)
+    fn write(xs: [u8])
+    fn puts(s: str)
+    fn getc() -> u8
+}
+
+/// RetroShield MC6850 ACIA serial console (ports $80/$81).
+pub layer Mc6850Serial: Console needs { RetroHw } {
+    fn putc(b: u8) {
+        RetroHw.putc(b)
+    }
+    fn write(xs: [u8]) {
+        RetroHw.write(xs)
+    }
+    fn puts(s: str) {
+        for i in 0..s.len() {
+            RetroHw.putc(s.byte(i))
+        }
+    }
+    fn getc() -> u8 {
+        RetroHw.getc()
+    }
+}
+
+@derive(Copy)
+pub enum StorageError {
+    NotFound
+    WriteFailed
+}
+
+/// RetroShield SD card storage capability (ports $10-$13).
+pub service Storage {
+    fn write_file(name: [u8], data: [u8]) fails { StorageError }
+    fn read_file(name: [u8], mut out: [u8]) -> u64 fails { StorageError }
+    fn print_dir()
+}
+
+priv const SD_CMD_OPEN_READ: u8 = 0x01u8
+priv const SD_CMD_CREATE: u8 = 0x02u8
+priv const SD_CMD_CLOSE: u8 = 0x05u8
+priv const SD_CMD_DIR: u8 = 0x06u8
+priv const SD_STATUS_ERROR: u8 = 0x02u8
+priv const SD_STATUS_DATA: u8 = 0x80u8
+
+priv fn send_filename(name: [u8]) needs { RetroHw } {
+    for i in 0..name.len {
+        RetroHw.sd_fname(name[i])
+    }
+    RetroHw.sd_fname(0u8)
+}
+
+/// RetroShield emulated SD card layer.
+pub layer RetroSd: Storage needs { RetroHw, Console } {
+    fn write_file(name: [u8], data: [u8]) fails { StorageError } {
+        send_filename(name)
+        RetroHw.sd_cmd(SD_CMD_CREATE)
+        if (RetroHw.sd_status() & SD_STATUS_ERROR) != 0u8 {
+            fail StorageError.WriteFailed
+        }
+        for i in 0..data.len {
+            RetroHw.sd_write(data[i])
+        }
+        RetroHw.sd_cmd(SD_CMD_CLOSE)
+    }
+
+    fn read_file(name: [u8], mut out: [u8]) -> u64 fails { StorageError } {
+        send_filename(name)
+        RetroHw.sd_cmd(SD_CMD_OPEN_READ)
+        if (RetroHw.sd_status() & SD_STATUS_ERROR) != 0u8 {
+            fail StorageError.NotFound
+        }
+        let n: u64 = 0u64
+        while (RetroHw.sd_status() & SD_STATUS_DATA) != 0u8 {
+            let b = RetroHw.sd_read()
+            if b == 0u8 && (RetroHw.sd_status() & SD_STATUS_DATA) == 0u8 {
+                break
+            }
+            if n < out.len {
+                out[n] = b
+                n += 1u64
+            }
+        }
+        RetroHw.sd_cmd(SD_CMD_CLOSE)
+        n
+    }
+
+    fn print_dir() {
+        RetroHw.sd_cmd(SD_CMD_DIR)
+        let any = false
+        while (RetroHw.sd_status() & SD_STATUS_DATA) != 0u8 {
+            let b = RetroHw.sd_read()
+            if b == 0u8 { break }
+            Console.putc(b)
+            any = true
+        }
+        if !any {
+            println("(empty)")
+        }
+    }
+}
+
+pub fn nl() needs { Console } {
+    Console.putc(13u8)
+    Console.putc(10u8)
+}
+
+pub fn println(s: str) needs { Console } {
+    Console.puts(s)
+    nl()
+}
+
+/// Reads an interactive line from MC6850 serial with backspace support (CR or LF terminates).
+pub fn read_line(mut buf: [u8], echo: bool) -> u64 needs { Console } {
+    let len: u64 = 0u64
+    loop {
+        let ch = Console.getc()
+        if ch == 13u8 || ch == 10u8 {
+            if echo { nl() }
+            return len
+        }
+        if ch == 8u8 || ch == 127u8 {
+            if len > 0u64 {
+                len -= 1u64
+                if echo {
+                    Console.putc(8u8)
+                    Console.putc(32u8)
+                    Console.putc(8u8)
+                }
+            }
+        } else if ch >= 32u8 && ch < 127u8 {
+            if len < buf.len {
+                buf[len] = ch
+                len += 1u64
+                if echo { Console.putc(ch) }
+            }
+        }
+    }
+}
+
+pub fn print_u16(n: u16) needs { Console } {
+    let digits: [u8; 5] = [0, 0, 0, 0, 0]
+    let len: u64 = 0u64
+    let v = n
+    if v == 0u16 {
+        Console.putc(48u8)
+        return
+    }
+    while v > 0u16 {
+        digits[len] = (v % 10u16).to_u8() + 48u8
+        v = v / 10u16
+        len += 1u64
+    }
+    while len > 0u64 {
+        len -= 1u64
+        Console.putc(digits[len])
+    }
+}
+
+pub fn print_u16_pad(n: u16, width: u64) needs { Console } {
+    let digits: [u8; 5] = [0, 0, 0, 0, 0]
+    let len: u64 = 0u64
+    let v = n
+    if v == 0u16 {
+        digits[0] = 48u8
+        len = 1u64
+    } else {
+        while v > 0u16 {
+            digits[len] = (v % 10u16).to_u8() + 48u8
+            v = v / 10u16
+            len += 1u64
+        }
+    }
+    let pad = if width > len { width - len } else { 0u64 }
+    for _ in 0..pad { Console.putc(32u8) }
+    while len > 0u64 {
+        len -= 1u64
+        Console.putc(digits[len])
+    }
+}
+
+pub fn print_i32(n: i32) needs { Console } {
+    let digits: [u8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let len: u64 = 0u64
+    let v: u32 = if n < 0i32 {
+        Console.putc(45u8)
+        if n == -2147483648i32 { 2147483648u32 } else { (0i32 - n).to_u32() }
+    } else {
+        n.to_u32()
+    }
+    if v == 0u32 {
+        Console.putc(48u8)
+        return
+    }
+    while v > 0u32 {
+        digits[len] = (v % 10u32).to_u8() + 48u8
+        v = v / 10u32
+        len += 1u64
+    }
+    while len > 0u64 {
+        len -= 1u64
+        Console.putc(digits[len])
+    }
+}
+
+pub fn print_hex8(n: u8) needs { Console } {
+    let hex: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70]
+    Console.putc(hex[((n >> 4u8) & 15u8).to_u64()])
+    Console.putc(hex[(n & 15u8).to_u64()])
+}
+
+pub fn print_hex16(n: u16) needs { Console } {
+    print_hex8((n >> 8u16).to_u8())
+    print_hex8((n & 255u16).to_u8())
+}
+
+pub fn bytes_eq_str(xs: [u8], s: str) -> bool {
+    if xs.len != s.len() { return false }
+    for i in 0..xs.len {
+        if xs[i] != s.byte(i) { return false }
+    }
+    true
+}
+
+pub fn bytes_starts_with(xs: [u8], prefix: str) -> bool {
+    if xs.len < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if xs[i] != prefix.byte(i) { return false }
+    }
+    true
+}

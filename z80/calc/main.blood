@@ -1,0 +1,179 @@
+namespace calc
+
+@derive(Copy)
+pub enum CalcError {
+    UnexpectedChar(u8)
+    UnexpectedEnd
+    MissingCloseParen
+    DivisionByZero
+    NumberTooLarge
+}
+
+priv struct Parser {
+    buf: [u8; 256]
+    len: u64
+    pos: u64
+}
+
+priv fn skip_ws(mut p: Parser) {
+    while p.pos < p.len {
+        let ch = p.buf[p.pos]
+        if ch == 32u8 || ch == 9u8 || ch == 10u8 || ch == 13u8 {
+            p.pos += 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn peek(p: Parser) -> u8 {
+    if p.pos < p.len { p.buf[p.pos] } else { 0u8 }
+}
+
+priv fn parse_number(mut p: Parser) -> i32 fails { CalcError } {
+    skip_ws(mut p)
+    if p.pos >= p.len { fail CalcError.UnexpectedEnd }
+    let ch = p.buf[p.pos]
+    if ch < 48u8 || ch > 57u8 { fail CalcError.UnexpectedChar(ch) }
+    let acc: i32 = 0i32
+    while p.pos < p.len {
+        let d = p.buf[p.pos]
+        if d < 48u8 || d > 57u8 { break }
+        if acc > 214748364i32 { fail CalcError.NumberTooLarge }
+        acc = acc * 10i32 + (d - 48u8).to_i32()
+        p.pos += 1u64
+    }
+    acc
+}
+
+priv fn parse_atom(mut p: Parser) -> i32 fails { CalcError } {
+    skip_ws(mut p)
+    let ch = peek(p)
+    if ch == 0u8 { fail CalcError.UnexpectedEnd }
+    if ch == 45u8 {
+        // Unary '-'
+        p.pos += 1u64
+        return 0i32 - parse_atom(mut p)?
+    }
+    if ch == 43u8 {
+        // Unary '+'
+        p.pos += 1u64
+        return parse_atom(mut p)?
+    }
+    if ch == 40u8 {
+        // '(' expr ')'
+        p.pos += 1u64
+        let v = parse_expr(mut p)?
+        skip_ws(mut p)
+        if peek(p) != 41u8 { fail CalcError.MissingCloseParen }
+        p.pos += 1u64
+        return v
+    }
+    parse_number(mut p)?
+}
+
+priv fn parse_term(mut p: Parser) -> i32 fails { CalcError } {
+    let lhs = parse_atom(mut p)?
+    loop {
+        skip_ws(mut p)
+        let op = peek(p)
+        if op == 42u8 {
+            p.pos += 1u64
+            let rhs = parse_atom(mut p)?
+            lhs = lhs * rhs
+        } else if op == 47u8 {
+            p.pos += 1u64
+            let rhs = parse_atom(mut p)?
+            if rhs == 0i32 { fail CalcError.DivisionByZero }
+            lhs = lhs / rhs
+        } else if op == 37u8 {
+            p.pos += 1u64
+            let rhs = parse_atom(mut p)?
+            if rhs == 0i32 { fail CalcError.DivisionByZero }
+            lhs = lhs % rhs
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+priv fn parse_expr(mut p: Parser) -> i32 fails { CalcError } {
+    let lhs = parse_term(mut p)?
+    loop {
+        skip_ws(mut p)
+        let op = peek(p)
+        if op == 43u8 {
+            p.pos += 1u64
+            lhs = lhs + parse_term(mut p)?
+        } else if op == 45u8 {
+            p.pos += 1u64
+            lhs = lhs - parse_term(mut p)?
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+priv fn eval_buf(buf: [u8; 256], len: u64) -> i32 fails { CalcError } {
+    let p = Parser { buf, len, pos: 0u64 }
+    let v = parse_expr(mut p)?
+    skip_ws(mut p)
+    if p.pos < p.len { fail CalcError.UnexpectedChar(p.buf[p.pos]) }
+    v
+}
+
+priv fn report_error(err: CalcError) needs { z80sdk.Console } {
+    z80sdk.Console.puts("ERROR: ")
+    match err {
+        CalcError.UnexpectedChar(ch) => {
+            z80sdk.Console.puts("unexpected char '")
+            z80sdk.Console.putc(ch)
+            z80sdk.println("'")
+        }
+        CalcError.UnexpectedEnd => z80sdk.println("unexpected end of expression")
+        CalcError.MissingCloseParen => z80sdk.println("missing ')'")
+        CalcError.DivisionByZero => z80sdk.println("division by zero")
+        CalcError.NumberTooLarge => z80sdk.println("integer overflow")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { z80sdk.Z80Port, z80sdk.Z80Serial } {
+        let buf: [u8; 256] = [0u8; 256]
+        let in_len = z80sdk.Z80Port.inbox_len().to_u64()
+        let len: u64 = 0u64
+        if in_len > 0u64 {
+            let capped = if in_len > 254u64 { 254u64 } else { in_len }
+            for i in 0..capped {
+                buf[i] = z80sdk.Z80Port.inbox_byte(i.to_u16())
+            }
+            len = capped
+        } else {
+            let fallback = "(12 + 34) * 5 - 100 / 4"
+            for i in 0..fallback.len() {
+                buf[i] = fallback.byte(i)
+            }
+            len = fallback.len()
+        }
+
+        z80sdk.Console.puts("expr: ")
+        z80sdk.Console.write(buf[0..len])
+        z80sdk.nl()
+
+        let rc: u8 = try {
+            let ans = eval_buf(buf, len)?
+            z80sdk.Console.puts("  => ")
+            z80sdk.print_i32(ans)
+            z80sdk.nl()
+            0u8
+        } catch {
+            e => {
+                report_error(e)
+                1u8
+            }
+        }
+        rc
+    }
+}

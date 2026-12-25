@@ -1,0 +1,355 @@
+namespace bloodos
+
+@derive(Copy)
+pub enum CalcError {
+    UnexpectedChar(u8)
+    UnexpectedEnd
+    MissingCloseParen
+    DivisionByZero
+    UnknownVar(u8)
+}
+
+priv struct EvalState {
+    vars: [i32; 26]
+    set: [u8; 26]
+}
+
+priv struct Parser {
+    pos: u64
+    len: u64
+}
+
+priv fn skip_ws(buf: [u8], mut p: Parser) {
+    while p.pos < p.len && (buf[p.pos] == 32u8 || buf[p.pos] == 9u8) {
+        p.pos += 1u64
+    }
+}
+
+priv fn peek(buf: [u8], p: Parser) -> u8 {
+    if p.pos < p.len { buf[p.pos] } else { 0u8 }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn is_lower(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
+
+priv fn parse_atom(buf: [u8], mut p: Parser, env: EvalState) -> i32 fails { CalcError } {
+    skip_ws(buf, mut p)
+    let ch = peek(buf, p)
+    if ch == 0u8 { fail CalcError.UnexpectedEnd }
+    if ch == 45u8 {
+        p.pos += 1u64
+        return 0i32 - parse_atom(buf, mut p, env)?
+    }
+    if ch == 40u8 {
+        p.pos += 1u64
+        let v = parse_expr(buf, mut p, env)?
+        skip_ws(buf, mut p)
+        if peek(buf, p) != 41u8 { fail CalcError.MissingCloseParen }
+        p.pos += 1u64
+        return v
+    }
+    if is_lower(ch) {
+        p.pos += 1u64
+        let idx = (ch - 97u8).to_u64()
+        if env.set[idx] == 0u8 { fail CalcError.UnknownVar(ch) }
+        return env.vars[idx]
+    }
+    if !is_digit(ch) { fail CalcError.UnexpectedChar(ch) }
+    let acc: i32 = 0i32
+    while p.pos < p.len && is_digit(buf[p.pos]) {
+        acc = acc * 10i32 + (buf[p.pos] - 48u8).to_i32()
+        p.pos += 1u64
+    }
+    acc
+}
+
+priv fn parse_term(buf: [u8], mut p: Parser, env: EvalState) -> i32 fails { CalcError } {
+    let lhs = parse_atom(buf, mut p, env)?
+    loop {
+        skip_ws(buf, mut p)
+        let op = peek(buf, p)
+        if op == 42u8 {
+            p.pos += 1u64
+            lhs = lhs * parse_atom(buf, mut p, env)?
+        } else if op == 47u8 {
+            p.pos += 1u64
+            let rhs = parse_atom(buf, mut p, env)?
+            if rhs == 0i32 { fail CalcError.DivisionByZero }
+            lhs = lhs / rhs
+        } else if op == 37u8 {
+            p.pos += 1u64
+            let rhs = parse_atom(buf, mut p, env)?
+            if rhs == 0i32 { fail CalcError.DivisionByZero }
+            lhs = lhs % rhs
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+priv fn parse_expr(buf: [u8], mut p: Parser, env: EvalState) -> i32 fails { CalcError } {
+    let lhs = parse_term(buf, mut p, env)?
+    loop {
+        skip_ws(buf, mut p)
+        let op = peek(buf, p)
+        if op == 43u8 {
+            p.pos += 1u64
+            lhs = lhs + parse_term(buf, mut p, env)?
+        } else if op == 45u8 {
+            p.pos += 1u64
+            lhs = lhs - parse_term(buf, mut p, env)?
+        } else {
+            break
+        }
+    }
+    lhs
+}
+
+priv fn eval_slice(xs: [u8], env: EvalState) -> i32 fails { CalcError } {
+    let p = Parser { pos: 0u64, len: xs.len }
+    let v = parse_expr(xs, mut p, env)?
+    skip_ws(xs, mut p)
+    if p.pos < p.len { fail CalcError.UnexpectedChar(xs[p.pos]) }
+    v
+}
+
+priv fn print_calc_err(e: CalcError) needs { retroshield.Console } {
+    retroshield.Console.puts("error: ")
+    match e {
+        CalcError.UnexpectedChar(c) => {
+            retroshield.Console.puts("unexpected '")
+            retroshield.Console.putc(c)
+            retroshield.println("'")
+        }
+        CalcError.UnexpectedEnd => retroshield.println("unexpected end of expression")
+        CalcError.MissingCloseParen => retroshield.println("missing ')'")
+        CalcError.DivisionByZero => retroshield.println("division by zero")
+        CalcError.UnknownVar(c) => {
+            retroshield.Console.puts("undefined variable '")
+            retroshield.Console.putc(c)
+            retroshield.println("'")
+        }
+    }
+}
+
+priv fn parse_hex_u16(xs: [u8]) -> u16 {
+    let acc: u16 = 0u16
+    for i in 0..xs.len {
+        let b = xs[i]
+        let d: u16 = if b >= 48u8 && b <= 57u8 {
+            (b - 48u8).to_u16()
+        } else if b >= 65u8 && b <= 70u8 {
+            (b - 55u8).to_u16()
+        } else if b >= 97u8 && b <= 102u8 {
+            (b - 87u8).to_u16()
+        } else {
+            continue
+        }
+        acc = (acc << 4u16) | d
+    }
+    acc
+}
+
+priv fn run_sieve(limit: u64) needs { retroshield.Console } {
+    let lim = if limit > 500u64 { 500u64 } else if limit < 2u64 { 2u64 } else { limit }
+    let comp: [u8; 501] = [0u8; 501]
+    comp[0] = 1u8
+    comp[1] = 1u8
+    let p: u64 = 2u64
+    while p * p <= lim {
+        if comp[p] == 0u8 {
+            let m: u64 = p * p
+            while m <= lim {
+                comp[m] = 1u8
+                m += p
+            }
+        }
+        p += 1u64
+    }
+    let count: u16 = 0u16
+    let col: u8 = 0u8
+    for i in 2..=lim {
+        if comp[i] == 0u8 {
+            retroshield.print_u16_pad(i.to_u16(), 4u64)
+            count += 1u16
+            col += 1u8
+            if col == 12u8 { retroshield.nl(); col = 0u8 }
+        }
+    }
+    if col != 0u8 { retroshield.nl() }
+    retroshield.print_u16(count)
+    retroshield.println(" primes")
+}
+
+priv fn run_mandel() needs { retroshield.Console } {
+    let palette: [u8; 10] = [32, 46, 58, 45, 61, 43, 42, 35, 37, 64]
+    let row: i16 = 0i16
+    while row < 15i16 {
+        let cy: i16 = -280i16 + row * 40i16
+        let col: i16 = 0i16
+        while col < 44i16 {
+            let cx: i16 = -540i16 + col * 18i16
+            let zx: i16 = 0i16
+            let zy: i16 = 0i16
+            let it: u8 = 0u8
+            while it < 16u8 {
+                let zx32 = zx.to_i32()
+                let zy32 = zy.to_i32()
+                let zx2 = (zx32 * zx32) >> 8i32
+                let zy2 = (zy32 * zy32) >> 8i32
+                if zx2 + zy2 > 1024i32 { break }
+                zx = (zx2 - zy2 + cx.to_i32()).to_i16()
+                zy = (((zx32 * zy32) >> 7i32) + cy.to_i32()).to_i16()
+                it += 1u8
+            }
+            let idx = if it >= 16u8 { 9u64 } else { (it.to_u64() * 9u64) / 16u64 }
+            retroshield.Console.putc(palette[idx])
+            col += 1i16
+        }
+        retroshield.nl()
+        row += 1i16
+    }
+}
+
+priv fn run_peek(addr: u16) needs { retroshield.Console, retroshield.RetroHw } {
+    retroshield.print_hex16(addr)
+    retroshield.Console.puts(": ")
+    for i in 0..16u16 {
+        retroshield.print_hex8(retroshield.RetroHw.peek(addr + i))
+        retroshield.Console.putc(32u8)
+    }
+    retroshield.nl()
+}
+
+priv fn trim_start(xs: [u8]) -> u64 {
+    let i: u64 = 0u64
+    while i < xs.len && xs[i] == 32u8 { i += 1u64 }
+    i
+}
+
+priv fn find_space(xs: [u8], start: u64) -> u64 {
+    let i = start
+    while i < xs.len && xs[i] != 32u8 { i += 1u64 }
+    i
+}
+
+pub fn main() -> u8 {
+    provide { retroshield.RetroHw, retroshield.Mc6850Serial, retroshield.RetroSd } {
+        retroshield.RetroHw.acia_init()
+        retroshield.println("==========================================")
+        retroshield.println("  BloodOS v0.1 - RetroShield Z80 (MC6850)")
+        retroshield.println("  Type 'help' for commands, 'quit' to halt")
+        retroshield.println("==========================================")
+
+        let env = EvalState { vars: [0i32; 26], set: [0u8; 26] }
+        let line: [u8; 96] = [0u8; 96]
+        let file_buf: [u8; 256] = [0u8; 256]
+
+        loop {
+            retroshield.Console.puts("blood> ")
+            let n = retroshield.read_line(mut line[0..96], true)
+            if n == 0u64 { continue }
+            let cmd = line[0..n]
+
+            if retroshield.bytes_eq_str(cmd, "quit") || retroshield.bytes_eq_str(cmd, "halt") {
+                retroshield.println("Halting Z80. Goodbye!")
+                return 0u8
+            } else if retroshield.bytes_eq_str(cmd, "help") {
+                retroshield.println("Commands:")
+                retroshield.println("  <expr>            Evaluate arithmetic (+,-,*,/,%,(),a-z)")
+                retroshield.println("  let <x> = <expr>  Store variable a..z")
+                retroshield.println("  vars              Show stored variables")
+                retroshield.println("  sieve             Primes up to 200")
+                retroshield.println("  mandel            Render Q8.8 Mandelbrot set")
+                retroshield.println("  ls                List RetroShield SD card files")
+                retroshield.println("  save <f> <text>   Write file to SD card")
+                retroshield.println("  cat <f>           Read file from SD card")
+                retroshield.println("  peek <hex>        Hex dump 16 bytes at Z80 address")
+                retroshield.println("  quit              Halt CPU")
+            } else if retroshield.bytes_eq_str(cmd, "vars") {
+                let any = false
+                for i in 0..26u64 {
+                    if env.set[i] != 0u8 {
+                        retroshield.Console.putc((i + 97u64).to_u8())
+                        retroshield.Console.puts(" = ")
+                        retroshield.print_i32(env.vars[i])
+                        retroshield.nl()
+                        any = true
+                    }
+                }
+                if !any { retroshield.println("(no variables set)") }
+            } else if retroshield.bytes_eq_str(cmd, "sieve") {
+                run_sieve(200u64)
+            } else if retroshield.bytes_eq_str(cmd, "mandel") {
+                run_mandel()
+            } else if retroshield.bytes_eq_str(cmd, "ls") {
+                retroshield.Storage.print_dir()
+            } else if retroshield.bytes_starts_with(cmd, "peek ") {
+                let addr = parse_hex_u16(cmd[5..cmd.len])
+                run_peek(addr)
+            } else if retroshield.bytes_starts_with(cmd, "cat ") {
+                let fname = cmd[4..cmd.len]
+                try {
+                    let got = retroshield.Storage.read_file(fname, mut file_buf[0..256])?
+                    retroshield.Console.write(file_buf[0..got])
+                    retroshield.nl()
+                } catch {
+                    _ => retroshield.println("error: file not found on SD")
+                }
+            } else if retroshield.bytes_starts_with(cmd, "save ") {
+                let rest = cmd[5..cmd.len]
+                let sp = find_space(rest, 0u64)
+                if sp == 0u64 || sp >= rest.len {
+                    retroshield.println("usage: save <file> <text>")
+                } else {
+                    let fname = rest[0..sp]
+                    let body = rest[sp + 1u64..rest.len]
+                    try {
+                        retroshield.Storage.write_file(fname, body)?
+                        retroshield.Console.puts("saved ")
+                        retroshield.print_u16(body.len.to_u16())
+                        retroshield.println(" bytes to SD")
+                    } catch {
+                        _ => retroshield.println("error: SD write failed")
+                    }
+                }
+            } else if retroshield.bytes_starts_with(cmd, "let ") {
+                let rest = cmd[4..cmd.len]
+                let s0 = trim_start(rest)
+                if s0 < rest.len && is_lower(rest[s0]) {
+                    let vch = rest[s0]
+                    let eq = trim_start(rest[s0 + 1u64..rest.len]) + s0 + 1u64
+                    if eq < rest.len && rest[eq] == 61u8 {
+                        let rhs = rest[eq + 1u64..rest.len]
+                        try {
+                            let val = eval_slice(rhs, env)?
+                            let idx = (vch - 97u8).to_u64()
+                            env.vars[idx] = val
+                            env.set[idx] = 1u8
+                            retroshield.Console.putc(vch)
+                            retroshield.Console.puts(" = ")
+                            retroshield.print_i32(val)
+                            retroshield.nl()
+                        } catch {
+                            e => print_calc_err(e)
+                        }
+                    } else {
+                        retroshield.println("usage: let <a-z> = <expr>")
+                    }
+                } else {
+                    retroshield.println("usage: let <a-z> = <expr>")
+                }
+            } else {
+                try {
+                    let val = eval_slice(cmd, env)?
+                    retroshield.Console.puts("= ")
+                    retroshield.print_i32(val)
+                    retroshield.nl()
+                } catch {
+                    e => print_calc_err(e)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,107 @@
+namespace life
+
+priv const W: u64 = 32u64
+priv const H: u64 = 12u64
+priv const CELLS: u64 = 384u64
+
+priv fn cell_idx(x: u64, y: u64) -> u64 {
+    y * W + x
+}
+
+priv fn set_cell(mut grid: [u8; 384], x: u64, y: u64) {
+    grid[cell_idx(x, y)] = 1u8
+}
+
+priv fn count_alive(grid: [u8; 384]) -> u16 {
+    let total: u16 = 0u16
+    for i in 0..CELLS {
+        if grid[i] != 0u8 { total += 1u16 }
+    }
+    total
+}
+
+priv fn step(src: [u8; 384], mut dst: [u8; 384]) {
+    for y in 0..H {
+        let ym = if y == 0u64 { H - 1u64 } else { y - 1u64 }
+        let yp = if y + 1u64 == H { 0u64 } else { y + 1u64 }
+        for x in 0..W {
+            let xm = if x == 0u64 { W - 1u64 } else { x - 1u64 }
+            let xp = if x + 1u64 == W { 0u64 } else { x + 1u64 }
+            let n: u8 = src[cell_idx(xm, ym)] + src[cell_idx(x, ym)] + src[cell_idx(xp, ym)]
+                + src[cell_idx(xm, y)] + src[cell_idx(xp, y)]
+                + src[cell_idx(xm, yp)] + src[cell_idx(x, yp)] + src[cell_idx(xp, yp)]
+            let cur = src[cell_idx(x, y)]
+            dst[cell_idx(x, y)] = if cur != 0u8 {
+                if n == 2u8 || n == 3u8 { 1u8 } else { 0u8 }
+            } else {
+                if n == 3u8 { 1u8 } else { 0u8 }
+            }
+        }
+    }
+}
+
+priv fn draw_border() needs { z80sdk.Console } {
+    z80sdk.Console.putc(43u8) // '+'
+    for _ in 0..W { z80sdk.Console.putc(45u8) } // '-'
+    z80sdk.Console.putc(43u8)
+    z80sdk.nl()
+}
+
+priv fn render(grid: [u8; 384], gen: u16) needs { z80sdk.Console } {
+    z80sdk.Console.puts("Gen ")
+    z80sdk.print_u16(gen)
+    z80sdk.Console.puts(" | pop=")
+    z80sdk.print_u16(count_alive(grid))
+    z80sdk.nl()
+    draw_border()
+    for y in 0..H {
+        z80sdk.Console.putc(124u8) // '|'
+        for x in 0..W {
+            z80sdk.Console.putc(if grid[cell_idx(x, y)] != 0u8 { 35u8 } else { 46u8 })
+        }
+        z80sdk.Console.putc(124u8)
+        z80sdk.nl()
+    }
+    draw_border()
+}
+
+pub fn main() -> u8 {
+    let a: [u8; 384] = [0u8; 384]
+    let b: [u8; 384] = [0u8; 384]
+
+    // Glider at (2, 1)
+    set_cell(mut a, 3u64, 1u64)
+    set_cell(mut a, 4u64, 2u64)
+    set_cell(mut a, 2u64, 3u64)
+    set_cell(mut a, 3u64, 3u64)
+    set_cell(mut a, 4u64, 3u64)
+
+    // Blinker at (15, 5)
+    set_cell(mut a, 14u64, 5u64)
+    set_cell(mut a, 15u64, 5u64)
+    set_cell(mut a, 16u64, 5u64)
+
+    // Beacon at (24, 3)
+    set_cell(mut a, 24u64, 3u64)
+    set_cell(mut a, 25u64, 3u64)
+    set_cell(mut a, 24u64, 4u64)
+    set_cell(mut a, 27u64, 5u64)
+    set_cell(mut a, 26u64, 6u64)
+    set_cell(mut a, 27u64, 6u64)
+
+    provide { z80sdk.Z80Port, z80sdk.Z80Serial } {
+        z80sdk.println("=== Conway's Game of Life (Blood on Z80) ===")
+        render(a, 0u16)
+        // Step 8 generations (glider translates by +2,+2; blinker & beacon oscillate!)
+        let g: u16 = 0u16
+        while g < 8u16 {
+            step(a, mut b)
+            step(b, mut a)
+            g += 2u16
+            if g == 4u16 || g == 8u16 {
+                render(a, g)
+            }
+        }
+        count_alive(a).to_u8()
+    }
+}

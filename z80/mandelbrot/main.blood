@@ -1,0 +1,64 @@
+namespace mandelbrot
+
+priv const WIDTH: i16 = 60i16
+priv const HEIGHT: i16 = 23i16
+priv const MAX_ITER: u8 = 24u8
+
+// Q8.8 fixed-point Mandelbrot escape count (scale = 256; escape radius^2 = 4.0 -> 1024 in Q8.8)
+priv fn escape_iter(cx: i16, cy: i16) -> u8 {
+    let zx: i16 = 0i16
+    let zy: i16 = 0i16
+    let iter: u8 = 0u8
+    while iter < MAX_ITER {
+        let zx32: i32 = zx.to_i32()
+        let zy32: i32 = zy.to_i32()
+        let zx2: i32 = (zx32 * zx32) >> 8i32
+        let zy2: i32 = (zy32 * zy32) >> 8i32
+        if zx2 + zy2 > 1024i32 {
+            return iter
+        }
+        let next_x: i32 = zx2 - zy2 + cx.to_i32()
+        let next_y: i32 = ((zx32 * zy32) >> 7i32) + cy.to_i32()
+        zx = next_x.to_i16()
+        zy = next_y.to_i16()
+        iter += 1u8
+    }
+    MAX_ITER
+}
+
+priv fn shade(iter: u8) -> u8 {
+    // " .:-=+*#%@" (interior renders as '@')
+    let palette: [u8; 10] = [32, 46, 58, 45, 61, 43, 42, 35, 37, 64]
+    if iter >= MAX_ITER {
+        return palette[9]
+    }
+    let idx = (iter.to_u64() * 9u64) / MAX_ITER.to_u64()
+    palette[idx]
+}
+
+pub fn main() -> u8 {
+    provide { z80sdk.Z80Port, z80sdk.Z80Serial } {
+        z80sdk.println("=== Mandelbrot Set (Q8.8 fixed-point Blood on Z80) ===")
+        let total_iters: i32 = 0i32
+        let row: i16 = 0i16
+        while row < HEIGHT {
+            // cy from -286 (-1.12) to +286 (+1.12)
+            let cy: i16 = -286i16 + row * 26i16
+            let col: i16 = 0i16
+            while col < WIDTH {
+                // cx from -540 (-2.11) to +227 (+0.89)
+                let cx: i16 = -540i16 + col * 13i16
+                let it = escape_iter(cx, cy)
+                total_iters += it.to_i32()
+                z80sdk.Console.putc(shade(it))
+                col += 1i16
+            }
+            z80sdk.nl()
+            row += 1i16
+        }
+        z80sdk.Console.puts("60x23 grid, total iterations: ")
+        z80sdk.print_i32(total_iters)
+        z80sdk.nl()
+    }
+    0u8
+}

@@ -1,0 +1,48 @@
+namespace sieve
+
+priv const LIMIT: u64 = 1000u64
+
+pub fn main() -> u8 {
+    // 0 = prime, 1 = composite
+    let composite: [u8; 1001] = [0u8; 1001]
+    composite[0] = 1u8
+    composite[1] = 1u8
+
+    let p: u64 = 2u64
+    while p * p <= LIMIT {
+        if composite[p] == 0u8 {
+            let m: u64 = p * p
+            while m <= LIMIT {
+                composite[m] = 1u8
+                m += p
+            }
+        }
+        p += 1u64
+    }
+
+    provide { z80sdk.Z80Port, z80sdk.Z80Serial } {
+        z80sdk.println("=== Sieve of Eratosthenes <= 1000 (Blood on Z80) ===")
+        let count: u16 = 0u16
+        let sum: i32 = 0i32
+        let col: u8 = 0u8
+        for i in 2..=LIMIT {
+            if composite[i] == 0u8 {
+                z80sdk.print_u16_pad(i.to_u16(), 5u64)
+                count += 1u16
+                sum += i.to_i32()
+                col += 1u8
+                if col == 12u8 {
+                    z80sdk.nl()
+                    col = 0u8
+                }
+            }
+        }
+        if col != 0u8 { z80sdk.nl() }
+        z80sdk.Console.puts("Found ")
+        z80sdk.print_u16(count)
+        z80sdk.Console.puts(" primes, sum = ")
+        z80sdk.print_i32(sum)
+        z80sdk.nl()
+        count.to_u8()
+    }
+}

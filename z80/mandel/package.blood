@@ -1,0 +1,5 @@
+Package {
+    name: "mandel"
+    entry: "mandel.main"
+    deps: [Dep { name: "retroshield", allow_ffi: true }]
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "sieve"
+    entry: "sieve.main"
+    deps: [Dep { name: "z80sdk", allow_ffi: true }]
+}

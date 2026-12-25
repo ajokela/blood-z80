@@ -1,0 +1,12 @@
+namespace z80sizes
+
+priv struct Pair {
+    a: u8
+    b: u16
+}
+
+/// Nothing is padded on the Z80, so a `Pair` takes 3 bytes, and a `Vec` takes 18: a 2-byte
+/// pointer and two 8-byte numbers. 3 * 18 = 54. A 64-bit computer gives 4 * 24 = 96.
+pub fn main() -> u8 {
+    (std.mem.size_of<Pair>() * std.mem.size_of<Vec<u16>>()).to_u8()
+}

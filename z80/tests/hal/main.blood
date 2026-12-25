@@ -1,0 +1,56 @@
+namespace z80hal
+
+extern service Z80Hal {
+    fn putc(b: u8) = "z80_putc"
+    fn write(xs: [u8]) = "z80_write"
+}
+
+pub service Console {
+    fn write_byte(b: u8)
+    fn write_bytes(xs: [u8])
+}
+
+pub layer Z80Console: Console needs { Z80Hal } {
+    fn write_byte(b: u8) {
+        Z80Hal.putc(b)
+    }
+    fn write_bytes(xs: [u8]) {
+        Z80Hal.write(xs)
+    }
+}
+
+priv fn print_str(s: str) needs { Console } {
+    for i in 0..s.len() {
+        Console.write_byte(s.byte(i))
+    }
+}
+
+priv fn print_u16(n: u16) needs { Console } {
+    let buf: [u8; 5] = [0, 0, 0, 0, 0]
+    let len: u64 = 0
+    let v = n
+    if v == 0 {
+        Console.write_byte(48)
+        return
+    }
+    while v > 0 {
+        buf[len] = (v % 10).to_u8() + 48
+        v = v / 10
+        len += 1
+    }
+    while len > 0 {
+        len -= 1
+        Console.write_byte(buf[len])
+    }
+}
+
+pub fn main() -> u8 {
+    provide { Z80Hal, Z80Console } {
+        let tag: [u8; 6] = [91, 90, 56, 48, 93, 32]
+        Console.write_bytes(tag[0..6])
+        print_str("Blood on Z80! 7*6=")
+        print_u16(7u16 * 6u16)
+        Console.write_byte(10)
+    }
+    0u8
+}

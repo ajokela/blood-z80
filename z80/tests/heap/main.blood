@@ -1,0 +1,23 @@
+namespace z80heap
+
+pub fn main() -> u8 {
+    let v: Vec<u16> = Vec.new()
+    let a: u16 = 1
+    let b: u16 = 1
+    for _ in 0..10 {
+        v.push(a)
+        let next = a + b
+        a = b
+        b = next
+    }
+    // sum of first 10 Fibs (1,1,2,3,5,8,13,21,34,55) = 143
+    let sum: u16 = 0
+    for i in 0..v.len() {
+        sum += v[i]
+    }
+    // Heap-allocated str (> 23 bytes inline threshold): len = 28
+    let s = "Hello from Blood".clone()
+    s.push(" on Z80 CPU!")
+    // 143 + 28 = 171 (0xAB)
+    (sum + s.len().to_u16()).to_u8()
+}

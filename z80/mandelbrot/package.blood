@@ -1,0 +1,5 @@
+Package {
+    name: "mandelbrot"
+    entry: "mandelbrot.main"
+    deps: [Dep { name: "z80sdk", allow_ffi: true }]
+}

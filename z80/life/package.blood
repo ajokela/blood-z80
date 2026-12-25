@@ -1,0 +1,5 @@
+Package {
+    name: "life"
+    entry: "life.main"
+    deps: [Dep { name: "z80sdk", allow_ffi: true }]
+}

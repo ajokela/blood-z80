@@ -1,0 +1,8 @@
+Package {
+    name: "z80hal"
+    entry: "z80hal.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["z80_*"]
+        common: Link { c_sources: ["hal.c"] }
+    } }
+}

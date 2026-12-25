@@ -1,0 +1,4 @@
+Package {
+    name: "z80basic"
+    entry: "z80basic.main"
+}

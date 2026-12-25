@@ -1,0 +1,5 @@
+Package {
+    name: "z80input"
+    entry: "z80input.main"
+    deps: [Dep { name: "retroshield", allow_ffi: true }]
+}

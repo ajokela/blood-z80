@@ -1,0 +1,116 @@
+namespace z80sdk
+
+/// Low-level Z80 hardware port and RAM mailbox FFI surface.
+pub extern service Z80Port {
+    fn putc(b: u8) = "z80_putc"
+    fn write(xs: [u8]) = "z80_write"
+    fn out(port: u8, val: u8) = "z80_out"
+    fn inbox_len() -> u16 = "z80_inbox_len"
+    fn inbox_byte(idx: u16) -> u8 = "z80_inbox_byte"
+}
+
+/// High-level serial console capability for bare-metal Z80 apps.
+pub service Console {
+    fn putc(b: u8)
+    fn write(xs: [u8])
+    fn puts(s: str)
+}
+
+/// Concrete Z80 serial console layer driving hardware I/O port 0x01.
+pub layer Z80Serial: Console needs { Z80Port } {
+    fn putc(b: u8) {
+        Z80Port.putc(b)
+    }
+    fn write(xs: [u8]) {
+        Z80Port.write(xs)
+    }
+    fn puts(s: str) {
+        for i in 0..s.len() {
+            Z80Port.putc(s.byte(i))
+        }
+    }
+}
+
+pub fn nl() needs { Console } {
+    Console.putc(10u8)
+}
+
+pub fn println(s: str) needs { Console } {
+    Console.puts(s)
+    Console.putc(10u8)
+}
+
+pub fn print_u16(n: u16) needs { Console } {
+    let digits: [u8; 5] = [0, 0, 0, 0, 0]
+    let len: u64 = 0
+    let v = n
+    if v == 0u16 {
+        Console.putc(48u8)
+        return
+    }
+    while v > 0u16 {
+        digits[len] = (v % 10u16).to_u8() + 48u8
+        v = v / 10u16
+        len += 1u64
+    }
+    while len > 0u64 {
+        len -= 1u64
+        Console.putc(digits[len])
+    }
+}
+
+pub fn print_u16_pad(n: u16, width: u64) needs { Console } {
+    let digits: [u8; 5] = [0, 0, 0, 0, 0]
+    let len: u64 = 0
+    let v = n
+    if v == 0u16 {
+        digits[0] = 48u8
+        len = 1u64
+    } else {
+        while v > 0u16 {
+            digits[len] = (v % 10u16).to_u8() + 48u8
+            v = v / 10u16
+            len += 1u64
+        }
+    }
+    let pad = if width > len { width - len } else { 0u64 }
+    for _ in 0..pad {
+        Console.putc(32u8)
+    }
+    while len > 0u64 {
+        len -= 1u64
+        Console.putc(digits[len])
+    }
+}
+
+pub fn print_i32(n: i32) needs { Console } {
+    let digits: [u8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let len: u64 = 0
+    let v: u32 = if n < 0i32 {
+        Console.putc(45u8)
+        if n == -2147483648i32 { 2147483648u32 } else { (0i32 - n).to_u32() }
+    } else {
+        n.to_u32()
+    }
+    if v == 0u32 {
+        Console.putc(48u8)
+        return
+    }
+    while v > 0u32 {
+        digits[len] = (v % 10u32).to_u8() + 48u8
+        v = v / 10u32
+        len += 1u64
+    }
+    while len > 0u64 {
+        len -= 1u64
+        Console.putc(digits[len])
+    }
+}
+
+pub fn print_hex16(n: u16) needs { Console } {
+    let hex: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70]
+    Console.putc(hex[((n >> 12u16) & 15u16).to_u64()])
+    Console.putc(hex[((n >> 8u16) & 15u16).to_u64()])
+    Console.putc(hex[((n >> 4u16) & 15u16).to_u64()])
+    Console.putc(hex[(n & 15u16).to_u64()])
+}

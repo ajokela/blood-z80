@@ -1,3 +1,6 @@
+> [!NOTE]
+> This is a fork of [Blood](https://github.com/anomalyco/blood) with an experimental Z80 target. Everything about the port, including ROMs you can run, is in [`z80/README.md`](z80/README.md). The rest of this page is Blood's own README.
+
 <div align="center">
 
 <img src="docs/assets/blood.svg" alt="Blood" width="320">
